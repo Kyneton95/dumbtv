@@ -17,7 +17,6 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.util.Log;
-import android.util.Log;
 import android.view.View;
 import android.view.ViewTreeObserver;
 import android.view.WindowManager;
@@ -36,6 +35,12 @@ import android.view.accessibility.AccessibilityEvent;
  * Amazon's home is covered with a short-lived overlay until ours has drawn. The cover window is
  * added only for the handoff, so it does not exist over apps.
  *
+ * Fast path (this fork). Moving an existing Home task is not an activity start, so Android 11's
+ * background-start rule does not apply to it: {@link #bringHome} first runs
+ * {@link ActivityManager.AppTask#moveToFront} on our own Home task and only falls back to the
+ * cover and alarm when there is no task to move. Upstream 1.7's retained-retry window is kept as
+ * a debounce, and every handoff is acknowledged by Home's resume, with the alarm as the bound.
+ *
  * Android 11 refuses an activity start from an app with no visible window, even one sent
  * through system_server by an alarm ("Background activity start ... callingUidHasAnyVisibleWindow:
  * false"). The cover is such a window, so the launch waits until the cover has reached the
@@ -43,20 +48,25 @@ import android.view.accessibility.AccessibilityEvent;
  * Android 14 counts the cover only once the window manager has shown its surface, a frame or
  * more after that draw, so there the alarm is set {@link #SHOWN_DELAY_MS} later (issue #57).
  *
- * Waking from standby resumes whatever was on screen without a new window event. If the last
- * window was Amazon's home screen, ours is brought up at once. Amazon's other launcher screens,
- * such as its settings grid, are left alone, as is a wake before any window was seen.
+ * Going to standby, Fire OS 7 brings Amazon's home to the front with the screen already off.
+ * The launch alarm is a wakeup alarm because Android holds back other alarms for minutes while
+ * the screen is off, so ours came back up to three minutes into standby, or not before the wake.
+ * Waking resumes whatever was on screen without a new window event. If the last window was
+ * Amazon's home screen, ours is brought up at once. Amazon's other launcher screens, such as
+ * its settings grid, are left alone, as is a wake before any window was seen. The screen-on is
+ * also given to Home, which opens {@code wake_input} if home.conf asks for one (upstream 1.12).
  */
 public final class Guard extends AccessibilityService {
     private static final String TAG = "dumbtv";
     static final String AMAZON = "com.amazon.tv.launcher";
     private static final String AMAZON_HOME = "com.amazon.tv.launcher.ui.HomeActivity_vNext";
     private static final long COVER_MAX_MS = 6000;
-    private static final long REPEAT_MS = 1000;
     private static final long LAUNCH_FALLBACK_MS = 150;
     private static final long RETRY_MS = 250;
     private static final long RETRY_MAX_MS = 750;
     private static final long ARRIVAL_CHECK_MS = 1500;
+    /** A Home that has already acknowledged the handoff is not re-covered this soon. */
+    private static final long ACKNOWLEDGED_MS = 1500;
     private static final long SHOWN_DELAY_MS = Build.VERSION.SDK_INT >= 34 ? 300 : 0;
     private static final int TASK_NONE = 0;
     private static final int TASK_HOME = 1;
@@ -64,32 +74,43 @@ public final class Guard extends AccessibilityService {
 
     private static volatile boolean paused;
     private static Guard running;
+    /**
+     * elapsedRealtime of the last screen-on, 0 once {@link Home} has acted on it. Home reads it to
+     * go on to the {@code wake_input} from home.conf; the resume and the broadcast arrive in either
+     * order, so both sides check.
+     */
+    static volatile long wokeAt;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable uncover = this::uncover;
+    /** Upstream 1.7: retains one HOME request until the repeat window ends. */
+    private final HomeRetry homeRetry = new HomeRetry();
+    /** The queued fast-path retry; cleared whenever the handoff is reset. */
+    private Runnable retry;
     private WindowManager windowManager;
     private WindowManager.LayoutParams coverParams;
     private View cover;
     private boolean coverAdded;
     private Runnable pendingLaunch;
     private Runnable arrivalCheck;
-    private Runnable retry;
     private int handoff;
     private boolean acknowledged;
-    private long lastLaunch;
     private long lastMove;
     private long retryUntil;
     private boolean onAmazonHome;
     private final BroadcastReceiver screenOn = new BroadcastReceiver() {
         @Override
         public void onReceive(Context c, Intent i) {
-            if (!paused && onAmazonHome) launchWhenCovered(handoff);
+            wokeAt = SystemClock.elapsedRealtime();
+            if (Home.inFront) Home.woke();
+            else if (!paused && onAmazonHome) launchWhenCovered(handoff);
         }
     };
 
     /** Lets Amazon's home stay on screen until the user leaves it. */
     static void pause() {
         paused = true;
+        if (running != null) running.cancelRetry();
         Keeper.pause();
     }
 
@@ -99,7 +120,7 @@ public final class Guard extends AccessibilityService {
 
     private static void home(Context c, long delayMs) {
         AlarmManager alarms = (AlarmManager) c.getSystemService(Context.ALARM_SERVICE);
-        alarms.setExact(AlarmManager.ELAPSED_REALTIME, SystemClock.elapsedRealtime() + delayMs,
+        alarms.setExact(AlarmManager.ELAPSED_REALTIME_WAKEUP, SystemClock.elapsedRealtime() + delayMs,
                 launch(c));
     }
 
@@ -147,10 +168,12 @@ public final class Guard extends AccessibilityService {
                 PixelFormat.OPAQUE);
         coverParams.windowAnimations = 0;
         registerReceiver(screenOn, new IntentFilter(Intent.ACTION_SCREEN_ON));
+        Filter.watch(this);
     }
 
     @Override
     public void onDestroy() {
+        cancelRetry();
         handler.removeCallbacks(uncover);
         removePending();
         removeCover();
@@ -178,15 +201,18 @@ public final class Guard extends AccessibilityService {
         if (pkg == null) return;
         if (!AMAZON.contentEquals(pkg)) {
             if ("com.android.systemui".contentEquals(pkg) || "android".contentEquals(pkg)) return;
+            boolean own = getPackageName().contentEquals(pkg);
+            // Upstream #153: the cover and a late Home event are not "the user left Amazon's home".
+            if (own && !OwnWindow.showsWhatIsInFront(cls, View.class.getName(),
+                    Home.class.getName(), Home.inFront)) return;
+            cancelRetry();
             onAmazonHome = false;
             paused = false;
-            handler.removeCallbacks(retry);
-            // A genuine app event resets both debounces, so a quick app -> HOME press is
-            // not swallowed as a duplicate Amazon event.
-            lastLaunch = 0;
-            lastMove = 0;
+            // A genuine app event resets the handoff, so a quick app -> HOME press is not
+            // swallowed as a duplicate Amazon event.
             acknowledged = false;
-            if (!getPackageName().contentEquals(pkg)) {
+            lastMove = 0;
+            if (!own) {
                 arrived(this);
                 handoff++;
                 removePending();
@@ -195,18 +221,39 @@ public final class Guard extends AccessibilityService {
             return;
         }
         onAmazonHome = cls != null && AMAZON_HOME.contentEquals(cls);
-        if (paused || !onAmazonHome) return;
+        if (paused || !onAmazonHome) {
+            cancelRetry();
+            return;
+        }
+        homeRetry.request();
+        retryHome();
+    }
+
+    /** Retain a throttled HOME event: Fire OS may leave Amazon Home on top after a burst. */
+    private void retryHome() {
+        handler.removeCallbacks(retry);
+        if (running != this || paused || !onAmazonHome || Home.inFront) {
+            homeRetry.cancel();
+            return;
+        }
         long now = SystemClock.uptimeMillis();
-        if (acknowledged && now - lastMove < 1500) return;
-        if (now - lastLaunch < REPEAT_MS) return;
-        lastLaunch = now;
-        Options.dismissForHome();
-        handoff++;
-        acknowledged = false;
-        removePending();
-        cover();
-        retryUntil = now + RETRY_MAX_MS;
-        bringHome(handoff);
+        if (acknowledged && now - lastMove < ACKNOWLEDGED_MS) return;
+        if (homeRetry.take(now)) {
+            Options.dismissForHome();
+            handoff++;
+            acknowledged = false;
+            removePending();
+            cover();
+            retryUntil = now + RETRY_MAX_MS;
+            bringHome(handoff);
+        }
+        long delay = homeRetry.delay(now);
+        if (delay >= 0) handler.postAtTime(retry, now + delay);
+    }
+
+    private void cancelRetry() {
+        handler.removeCallbacks(retry);
+        homeRetry.cancel();
     }
 
     /** Fast path first; retry briefly, then use the cover/alarm fallback. */

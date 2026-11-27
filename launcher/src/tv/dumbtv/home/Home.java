@@ -2,6 +2,7 @@ package tv.dumbtv.home;
 
 import android.animation.ValueAnimator;
 import android.app.Activity;
+import android.app.ActivityOptions;
 import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
 import android.content.BroadcastReceiver;
@@ -20,11 +21,13 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.provider.Settings;
 import android.text.SpannableString;
 import android.text.Spanned;
 import android.text.format.DateFormat;
 import android.text.style.RelativeSizeSpan;
+import android.util.Log;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
@@ -59,6 +62,7 @@ public final class Home extends Activity {
     private static final int MATCH = ViewGroup.LayoutParams.MATCH_PARENT;
     private static final int WRAP = ViewGroup.LayoutParams.WRAP_CONTENT;
     private static final int EDGE = 64;
+    private static final String APPSTORE = "com.amazon.venezia";
 
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final ExecutorService io = Executors.newSingleThreadExecutor();
@@ -67,17 +71,32 @@ public final class Home extends Activity {
     private Config cfg;
     private TvInputManager tv;
     private int applied = -1, appsGeneration;
+    /** Whether the home screen is the resumed activity; Guard reads it on the same main thread. */
+    static boolean inFront;
+    /** The resumed home screen, for {@link #woke}; null while another screen is in front. */
+    private static Home current;
+    /** A wake older than this is not acted on: Home was resumed for another reason. */
+    private static final long WAKE_WINDOW_MS = 10_000;
+    private final Runnable idle = this::idleInput;
     private boolean resumed, landed, unlockOpened;
     private String lastFocusedKind;
-    private String lastAppId;
-    private String lastInputId;
+    private final Map<String, String> lastIds = new HashMap<>();
     private FrameLayout root;
+    private LinearLayout column;
     private ImageView wall;
+    /** The fork's scrim, drawn between the wallpaper and the tiles. */
     private Shade shade;
+    private Aurora aurora;
+    private Backdrop backdrop;
     private View tint;
+    private LinearLayout head;
     private TextView clock, date;
     private Meter meter;
-    private Row apps, inputs;
+    private Row apps, allApps, inputs;
+    private Hero hero;
+    /** Options › Home position › Bottom: the empty stretch between the clock and the rows. */
+    private View spacer;
+    private int libraryGeneration;
     private Map<String, Long> recent = new HashMap<>();
     private Tile moving;
     private String wallKey;
@@ -87,12 +106,28 @@ public final class Home extends Activity {
     private ValueAnimator colorAnimation;
     private int displayedColor, targetColor;
     private boolean tintWallpaper;
+    /** Options › Icon pack and the picked icons as the tiles' art was last loaded for. UI thread. */
+    private String artState = "";
+    /** Icon packs read so far by package, null for one that would not load; io thread only. */
+    private final Map<String, IconPack> packs = new HashMap<>();
+    /** The installed icon packs, package -> name, read on io; UI thread. */
+    private Map<String, String> iconPacks = new HashMap<>();
 
     private final BroadcastReceiver packages = new BroadcastReceiver() {
         @Override
         public void onReceive(Context c, Intent i) {
             Uri data = i.getData();
-            loadApps(data == null ? null : data.getSchemeSpecificPart());
+            String changed = data == null ? null : data.getSchemeSpecificPart();
+            if (changed != null) {
+                // Forget what was read from that package, a pack that would not load included:
+                // a pack installed again while another was chosen must load when chosen.
+                io.execute(() -> packs.remove(changed));
+                loadIconPacks();
+                if (artState.contains(changed)) {
+                    for (Item it : apps.all) it.artRequested = false;
+                }
+            }
+            loadApps(changed);
         }
     };
 
@@ -202,6 +237,14 @@ public final class Home extends Activity {
         if (tv != null) tv.registerCallback(inputWatch, ui);
         firstApps(catalog, times);
         loadInputs();
+        loadIconPacks();
+    }
+
+    private void loadIconPacks() {
+        io.execute(() -> {
+            Map<String, String> found = IconPack.installed(getPackageManager());
+            ui.post(() -> iconPacks = found);
+        });
     }
 
     /**
@@ -211,6 +254,7 @@ public final class Home extends Activity {
      * their banners in.
      */
     private void firstApps(Future<List<Item>> catalog, Future<Map<String, Long>> times) {
+        artState = artState();
         try {
             apps.all = catalog.get();
             if (times != null) recent = times.get();
@@ -223,23 +267,81 @@ public final class Home extends Activity {
             return;
         }
         int fit = getResources().getDisplayMetrics().widthPixels / (cardSize()[0] + dp(18)) + 1;
+        boolean cornerIcon = "afterglow".equals(cfg.get(Config.TILE_STYLE));
+        List<Item> first = new ArrayList<>();
+        List<Runnable> jobs = new ArrayList<>();
+        // A chosen icon pack is read by parsing its whole appfilter; the first frame does not wait
+        // for that, and its tiles load their art as they are drawn, like every later tile.
+        if (!IconPack.OFF.equals(cfg.get(IconPack.KEY, IconPack.OFF))) return;
         for (Item it : Catalog.visible(cfg, Catalog.APPS, apps.all, recentFor(Catalog.APPS))) {
             if (fit-- <= 0) break;
-            Catalog.art(getPackageManager(), it, "afterglow".equals(cfg.get(Config.TILE_STYLE)));
-            it.artRequested = true;
+            first.add(it);
+            jobs.add(artJob(it, cornerIcon));
         }
+        try {
+            io.submit(() -> {
+                for (Runnable job : jobs) job.run();
+            }).get();
+        } catch (ExecutionException e) {
+            return; // the tiles load their art as they are drawn
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return;
+        }
+        for (Item it : first) it.artRequested = true;
+    }
+
+    /** What the tiles' art depends on besides the apps themselves. */
+    private String artState() {
+        return cfg.get(IconPack.KEY, IconPack.OFF) + "|" + cfg.joined(IconPack.CHOSEN);
+    }
+
+    /** Loads one tile's art: the settings are read here, on the UI thread; run it on io. */
+    private Runnable artJob(Item it, boolean cornerIcon) {
+        String pack = cfg.get(IconPack.KEY, IconPack.OFF);
+        String chosen = cfg.get(IconPack.CHOSEN + it.id, null);
+        return () -> Catalog.art(this, it, cornerIcon, replacementArt(it, chosen, pack));
+    }
+
+    /**
+     * The picture that replaces an app's own art: the icon picked for it from the chosen pack,
+     * then the chosen pack's match. Null keeps the app's own. io thread only.
+     */
+    private Drawable replacementArt(Item it, String chosen, String pack) {
+        if (IconPack.OWN.equals(chosen)) return null;
+        IconPack p = iconPack(pack);
+        if (p == null) return null;
+        // A picked icon belongs to the pack it came from and only counts while that pack is the
+        // chosen one: switching packs needs no tile fixed by hand, switching back restores it.
+        String picked = IconMatch.picked(chosen, pack);
+        Drawable d = picked == null ? null : p.picture(picked);
+        return d != null ? d : p.drawable(it);
+    }
+
+    /** An icon pack by package, read once. io thread only. */
+    private IconPack iconPack(String pkg) {
+        if (!packs.containsKey(pkg)) {
+            IconPack p = IconPack.load(getPackageManager(), pkg);
+            packs.put(pkg, p);
+            if (p != null) Keeper.note("icon pack " + pkg + ": " + p.size() + " apps");
+        }
+        return packs.get(pkg);
     }
 
     @Override
     protected void onResume() {
         super.onResume();
         resumed = true;
+        inFront = true;
         Guard.arrived(this);
+        Filter.wake(this);
         cfg.refresh();
         cfg.visited();
         if (cfg.version() != applied) apply();
         else background();
         refreshRecent();
+        loadLibrary();
+        hero.start();
         IntentFilter f = new IntentFilter(Intent.ACTION_TIME_TICK);
         f.addAction(Intent.ACTION_TIME_CHANGED);
         f.addAction(Intent.ACTION_TIMEZONE_CHANGED);
@@ -253,10 +355,92 @@ public final class Home extends Activity {
         Guard.shown();
     }
 
+    /** Guard saw the screen come on while this screen was already resumed. */
+    static void woke() {
+        if (current != null) current.wakeInput();
+    }
+
+    /**
+     * {@code wake_input=<input id>} in home.conf: right after the TV wakes, open that input
+     * instead of staying on the home screen. Returns whether it did.
+     */
+    private boolean wakeInput() {
+        long at = Guard.wokeAt;
+        if (at == 0 || SystemClock.elapsedRealtime() - at > WAKE_WINDOW_MS) return false;
+        Guard.wokeAt = 0;
+        if (!openConfiguredInput("wake")) return false;
+        Guard.shown(); // the input goes on top at once; do not keep the cover up over it
+        return true;
+    }
+
+    /**
+     * {@code idle_input=<minutes>}: after that long on the home screen with no key pressed, open
+     * the {@code wake_input}. Set it below the screensaver delay (Settings, 5 minutes by default)
+     * and the input's own picture takes the screensaver's place.
+     */
+    private void scheduleIdle() {
+        ui.removeCallbacks(idle);
+        int minutes;
+        try {
+            minutes = Integer.parseInt(cfg.get("idle_input", "0").trim());
+        } catch (NumberFormatException e) {
+            minutes = 0;
+        }
+        String id = cfg.get(Config.WAKE_INPUT, null);
+        if (minutes <= 0 || id == null || "home".equals(id) || "off".equals(id) || idlePaused()) return;
+        ui.postDelayed(idle, minutes * 60_000L);
+    }
+
+    /** {@link Config#IDLE_PAUSE}: "off", or a time in the future. */
+    private boolean idlePaused() {
+        String pause = cfg.get(Config.IDLE_PAUSE, null);
+        if (pause == null || "0".equals(pause)) return false;
+        if ("off".equalsIgnoreCase(pause)) return true;
+        try {
+            return System.currentTimeMillis() < Long.parseLong(pause.trim());
+        } catch (NumberFormatException e) {
+            return false;
+        }
+    }
+
+    private void idleInput() {
+        if (resumed) openConfiguredInput("idle");
+    }
+
+    private boolean openConfiguredInput(String why) {
+        String id = cfg.get(Config.WAKE_INPUT, null);
+        if (id == null || "home".equals(id) || "off".equals(id)) return false;
+        Item match = null;
+        for (Item it : Catalog.inputs(this, tv)) {
+            if (it.id.equals(id)) {
+                match = it;
+                break;
+            }
+        }
+        if (match == null) return false;
+        CharSequence name = Catalog.label(cfg, match);
+        Log.i("dumbtv", why + ": opening " + id);
+        try {
+            Intent own = Input.intent(this, cfg, match, name);
+            if (own != null) startActivity(own);
+            else launch(new Intent(match.intent), null);
+            return true;
+        } catch (RuntimeException e) {
+            Log.w("dumbtv", why + ": could not open " + id, e);
+            return false;
+        }
+    }
+
     @Override
     protected void onPause() {
         super.onPause();
         resumed = false;
+        inFront = false;
+        if (current == this) current = null;
+        ui.removeCallbacks(idle);
+        hero.stop();
+        aurora.stop();
+        backdrop.pause();
         stopColorAnimation();
         targetColor = 0;
         unregisterReceiver(time);
@@ -292,6 +476,7 @@ public final class Home extends Activity {
 
     @Override
     public boolean dispatchKeyEvent(KeyEvent e) {
+        if (resumed) scheduleIdle();
         if (moving == null) return super.dispatchKeyEvent(e);
         if (e.getAction() == KeyEvent.ACTION_DOWN) {
             switch (e.getKeyCode()) {
@@ -338,8 +523,8 @@ public final class Home extends Activity {
     }
 
     /**
-     * The scroll position for a focused rect {@code r}: the earliest of the top, the apps row or
-     * the inputs row that still shows the row holding {@code r} whole.
+     * The scroll position for a focused rect {@code r}: the earliest of the top or a section
+     * title that still shows the row holding {@code r} whole.
      */
     private int rowTarget(ScrollView page, Rect r) {
         View content = page.getChildAt(0);
@@ -360,7 +545,7 @@ public final class Home extends Activity {
      */
     private List<int[]> rowBlocks(View content) {
         List<int[]> rows = new ArrayList<>();
-        for (Row row : new Row[] {apps, inputs}) {
+        for (Row row : rows()) {
             if (row.scroll.getVisibility() == View.VISIBLE) {
                 rows.add(new int[] {topIn(row.title, content), topIn(row.scroll, content) + row.scroll.getHeight()});
             } else if (row.grid.getVisibility() == View.VISIBLE) {
@@ -422,6 +607,12 @@ public final class Home extends Activity {
         wall = new ImageView(this);
         wall.setScaleType(ImageView.ScaleType.CENTER_CROP);
         root.addView(wall, new FrameLayout.LayoutParams(MATCH, MATCH));
+        aurora = new Aurora(this);
+        aurora.setVisibility(View.GONE);
+        root.addView(aurora, new FrameLayout.LayoutParams(MATCH, MATCH));
+        backdrop = new Backdrop(this);
+        backdrop.setVisibility(View.GONE);
+        root.addView(backdrop, new FrameLayout.LayoutParams(MATCH, MATCH));
         shade = new Shade(this);
         root.addView(shade, new FrameLayout.LayoutParams(MATCH, MATCH));
         tint = new View(this);
@@ -468,11 +659,22 @@ public final class Home extends Activity {
         LinearLayout column = new LinearLayout(this) {
             @Override
             public View focusSearch(View focused, int direction) {
-                if (direction == View.FOCUS_DOWN && chips.contains(focused)) {
+                // The library banner sits between the chips and the rows; Down from it
+                // goes where Down from the chips goes without it.
+                if (focused == hero && direction == View.FOCUS_UP) {
+                    for (TextView c : chips) if (c.getVisibility() == View.VISIBLE) return c;
+                }
+                if (focused == hero && direction != View.FOCUS_DOWN) return focused;
+                if (direction == View.FOCUS_DOWN && chips.contains(focused) && heroShown()) {
+                    return hero;
+                }
+                if (direction == View.FOCUS_DOWN && (chips.contains(focused) || focused == hero)) {
                     View remembered = rememberedTile(lastFocusedKind);
                     if (remembered != null) return remembered;
-                    View below = nearest(apps.tiles(), focused);
-                    if (below != null) return below;
+                    for (Row row : rows()) {
+                        View below = nearest(row.tiles(), focused);
+                        if (below != null) return below;
+                    }
                 }
                 if (focused instanceof Tile
                         && focused.getParent() instanceof ViewGroup) {
@@ -496,32 +698,44 @@ public final class Home extends Activity {
                         if (edge) return focused;
                     }
 
-                    // Down from the last line of the apps row lands on the input that was
-                    // focused last, not on whichever one happens to be closest.
-                    if (direction == View.FOCUS_DOWN
-                            && Catalog.APPS.equals(tile.kind)) {
-                        boolean hasBelow = grid && belowInGrid(parent, tile);
-                        if (!hasBelow) {
-                            View remembered = rememberedTile(Catalog.INPUTS);
-                            if (remembered != null) return remembered;
-                            View below = nearest(inputs.tiles(), focused);
-                            if (below != null) return below;
-                        }
+                    // Up from the first line of the apps row goes to the library banner.
+                    if (direction == View.FOCUS_UP && Catalog.APPS.equals(tile.kind)
+                            && heroShown() && !(grid && aboveInGrid(parent, tile))) {
+                        return hero;
                     }
-                    // Up from the first line of the inputs row goes back to the app that was
-                    // focused last.
-                    if (direction == View.FOCUS_UP
-                            && Catalog.INPUTS.equals(tile.kind)) {
-                        boolean hasAbove = grid && aboveInGrid(parent, tile);
-                        if (!hasAbove) {
-                            View remembered = rememberedTile(Catalog.APPS);
-                            if (remembered != null) return remembered;
-                            View above = nearest(apps.tiles(), focused);
-                            if (above != null) return above;
-                        }
+
+                    // Stay in a grid until its last/first line. Crossing a section restores
+                    // that section's own last tile, even if the same app is also pinned above.
+                    if (direction == View.FOCUS_DOWN) {
+                        int target = grid ? belowInGrid(parent, tile) : -1;
+                        if (target >= 0) return parent.getChildAt(target);
+                        View below = adjacentTile(tile.kind, 1, focused);
+                        return below != null ? below : focused;
+                    }
+                    if (direction == View.FOCUS_UP && !(grid && aboveInGrid(parent, tile))) {
+                        View above = adjacentTile(tile.kind, -1, focused);
+                        if (above != null) return above;
+                        if (locked()) return focused;
                     }
                 }
-                return super.focusSearch(focused, direction);
+                View next = super.focusSearch(focused, direction);
+                if (next == null && direction == View.FOCUS_UP && !chips.isEmpty()) {
+                    int[] at = new int[2];
+                    focused.getLocationOnScreen(at);
+                    int x = at[0] + focused.getWidth() / 2;
+                    TextView best = null;
+                    int bestGap = Integer.MAX_VALUE;
+                    for (TextView c : chips) {
+                        c.getLocationOnScreen(at);
+                        int gap = Math.abs(at[0] + c.getWidth() / 2 - x);
+                        if (gap < bestGap) {
+                            bestGap = gap;
+                            best = c;
+                        }
+                    }
+                    return best != null ? best : chips.get(0);
+                }
+                return next;
             }
         };
         column.setOrientation(LinearLayout.VERTICAL);
@@ -530,7 +744,7 @@ public final class Home extends Activity {
         column.setPadding(0, dp(48), 0, dp(32));
         scroll.addView(column, new FrameLayout.LayoutParams(MATCH, WRAP));
 
-        LinearLayout head = new LinearLayout(this);
+        head = new LinearLayout(this);
         head.setClipChildren(false);
         head.setClipToPadding(false);
         head.setGravity(Gravity.TOP);
@@ -546,26 +760,57 @@ public final class Home extends Activity {
         when.addView(clock);
         when.addView(date);
         meter = new Meter(this);
+        meter.setWords(getString(R.string.meter_title), getString(R.string.meter_free),
+                getString(R.string.meter_low));
         meter.setVisibility(View.GONE);
         LinearLayout.LayoutParams under = new LinearLayout.LayoutParams(WRAP, WRAP);
         under.topMargin = dp(12);
         under.leftMargin = dp(2);
         when.addView(meter, under);
         head.addView(when, new LinearLayout.LayoutParams(0, WRAP, 1f));
-        head.addView(chip("Options", v -> startActivity(new Intent(this, Options.class))));
-        head.addView(chip("Settings", v -> openSettings()));
+        head.addView(chip(getString(R.string.options), R.drawable.chip_options, R.drawable.chip_options_mark,
+                v -> startActivity(new Intent(this, Options.class))));
+        head.addView(chip(getString(R.string.settings), R.drawable.chip_settings, R.drawable.chip_settings_mark,
+                v -> openSettings()));
         column.addView(head, new LinearLayout.LayoutParams(MATCH, WRAP));
+        // Home position › Bottom: the page fills the screen (setFillViewport), and this stretch
+        // takes what the banner and the rows leave of it, so they sit on the bottom edge. When
+        // they do not fit on one screen it gets nothing, and the page scrolls as with Top.
+        spacer = new View(this);
+        spacer.setVisibility(View.GONE);
+        column.addView(spacer, new LinearLayout.LayoutParams(MATCH, 0, 1f));
 
-        apps = new Row(Catalog.APPS, "Apps", column);
-        inputs = new Row(Catalog.INPUTS, "Inputs", column);
+        hero = new Hero(this, ui, io);
+        hero.setOnClickListener(v -> hero.openCurrent());
+        hero.setOnFocusChangeListener((v, has) -> {
+            if (has) focusBackground(null);
+        });
+        LinearLayout.LayoutParams heroLp = new LinearLayout.LayoutParams(MATCH, dp(220));
+        heroLp.leftMargin = dp(56);
+        heroLp.rightMargin = dp(56);
+        heroLp.topMargin = dp(2);
+        column.addView(hero, heroLp);
+        this.column = column;
+
+        apps = new Row(Catalog.APPS, getString(R.string.row_apps), column);
+        allApps = new Row(Catalog.ALL_APPS, getString(R.string.row_all_apps), column);
+        allApps.setVisible(false);
+        inputs = new Row(Catalog.INPUTS, getString(R.string.row_inputs), column);
+        // The fork's breathing room between the two rows.
         inputs.title.setPadding(dp(EDGE), dp(30), dp(EDGE), dp(2));
         return root;
     }
 
-    /** True when the grid has another line below {@code tile}. */
-    private static boolean belowInGrid(ViewGroup parent, Tile tile) {
+    /**
+     * The index of the tile below {@code tile}, or -1 when it is in the last line. Only the
+     * last line of a grid can be shorter than the others: a tile with no tile directly under
+     * it takes the last tile of the line below, the nearest one in that line.
+     */
+    private static int belowInGrid(ViewGroup parent, Tile tile) {
         int cols = ((Grid) parent).columns();
-        return parent.indexOfChild(tile) + cols < parent.getChildCount();
+        int index = parent.indexOfChild(tile), count = parent.getChildCount();
+        if (index / cols >= (count - 1) / cols) return -1;
+        return Math.min(index + cols, count - 1);
     }
 
     /** True when the grid has another line above {@code tile}. */
@@ -610,19 +855,32 @@ public final class Home extends Activity {
         return "on".equals(cfg.get(Config.LOCK));
     }
 
-    private TextView chip(String label, View.OnClickListener click) {
+    private boolean atBottom() {
+        return "bottom".equals(cfg.get(Config.POSITION));
+    }
+
+    /**
+     * A chip in the corner. Options › Chip style picks its look: the text chip (the default), or
+     * a round icon button whose name shows next to the icon only while it has the focus, so the
+     * corner stays quiet and the remote still says where OK goes. {@code shape} and
+     * {@code mark} are the two layers {@link Ui#chipIcon} tints; {@link #apply} draws them.
+     */
+    private TextView chip(String label, int shape, int mark, View.OnClickListener click) {
+        // The fork's chip type: a step larger than upstream's, and letter-spaced.
         TextView v = Ui.text(this, 15, Ui.TEXT, Ui.MEDIUM);
-        v.setText(label);
+        v.setTag(new int[] {shape, mark});
+        v.setContentDescription(label);
         v.setLetterSpacing(0.01f);
         v.setGravity(Gravity.CENTER);
-        v.setPadding(dp(20), dp(10), dp(20), dp(10));
         v.setFocusable(true);
         v.setClickable(true);
         v.setOnClickListener(click);
         v.setOnFocusChangeListener((view, has) -> {
+            chipLook(v, has);
             view.animate().scaleX(has ? 1.04f : 1f).scaleY(has ? 1.04f : 1f).setDuration(120).start();
             if (has) focusBackground(null);
         });
+        chipLook(v, false);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(WRAP, WRAP);
         lp.leftMargin = dp(10);
         lp.topMargin = dp(4);
@@ -631,16 +889,48 @@ public final class Home extends Activity {
         return v;
     }
 
+    private boolean iconChips() {
+        return "icons".equals(cfg.get(Config.CHIPS));
+    }
+
+    /** Text and padding for the chip style: the name always for text, on focus only for icons. */
+    private void chipLook(TextView c, boolean focused) {
+        if (!iconChips()) {
+            c.setText(c.getContentDescription());
+            c.setCompoundDrawablePadding(0);
+            c.setPadding(dp(18), dp(9), dp(18), dp(9));
+            return;
+        }
+        c.setText(focused ? c.getContentDescription() : "");
+        c.setCompoundDrawablePadding(focused ? dp(8) : 0);
+        c.setPadding(dp(10), dp(10), dp(focused ? 16 : 10), dp(10));
+    }
+
     private void apply() {
         applied = cfg.version();
         int accent = cfg.accent();
+        boolean icons = iconChips();
         for (TextView c : chips) {
-            Ui.focusStyle(c, accent, dp(20));
+            Ui.focusStyle(c, accent, Ui.CHIP_IDLE, dp(icons ? 21 : 18));
+            int[] art = (int[]) c.getTag();
+            c.setCompoundDrawablesRelative(icons ? Ui.chipIcon(getDrawable(art[0]), getDrawable(art[1]),
+                    accent, dp(22)) : null, null, null, null);
+            chipLook(c, c.isFocused());
             c.setVisibility(locked() ? View.GONE : View.VISIBLE);
         }
         meter.setVisibility("on".equals(cfg.get(Config.MEMORY)) ? View.VISIBLE : View.GONE);
         meter.setAccent(accent);
+        hero.setAccent(accent);
+        spacer.setVisibility(atBottom() ? View.VISIBLE : View.GONE);
+        apps.title.setText(getString("on".equals(cfg.get(Config.ALL_APPS))
+                ? R.string.row_pinned_apps : R.string.row_apps).toUpperCase(Locale.ROOT));
+        String state = artState();
+        if (!state.equals(artState)) {
+            artState = state;
+            for (Item it : apps.all) it.artRequested = false;
+        }
         render(apps);
+        render(allApps);
         render(inputs);
         background();
         tick();
@@ -665,6 +955,29 @@ public final class Home extends Activity {
                 }
                 apps.all = list;
                 render(apps);
+                render(allApps);
+            });
+        });
+    }
+
+    private boolean heroShown() {
+        return hero.getVisibility() == View.VISIBLE && hero.hasEntries();
+    }
+
+    /** Reads the library folder off the UI thread; the banner hides while it has no titles. */
+    private void loadLibrary() {
+        int generation = ++libraryGeneration;
+        boolean on = "on".equals(cfg.get(Config.LIBRARY));
+        io.execute(() -> {
+            List<Library.Entry> list = on ? Library.load(this, cfg) : new ArrayList<>();
+            ui.post(() -> {
+                if (generation != libraryGeneration || isDestroyed()) return;
+                boolean was = heroShown();
+                hero.setEntries(list);
+                if (was && !heroShown()) focusFirst();
+                // A shorter top keeps the clock, banner and apps row on one screen.
+                column.setPadding(0, heroShown() ? dp(26) : dp(40), 0, column.getPaddingBottom());
+                adjustAppRowPosition();
             });
         });
     }
@@ -704,10 +1017,11 @@ public final class Home extends Activity {
         row.grid.removeAllViews();
 
         boolean enabled = !Catalog.INPUTS.equals(row.kind) || "on".equals(cfg.get(Config.INPUTS));
-        List<Item> shown = enabled ? Catalog.visible(cfg, row.kind, row.all, recentFor(row.kind))
+        List<Item> shown = enabled ? Catalog.visible(cfg, row.kind,
+                row == allApps ? apps.all : row.all, recentFor(row.kind))
                 : new ArrayList<>();
         int[] size = cardSize();
-        int w = size[0], h = Catalog.APPS.equals(row.kind) ? size[1] : Math.round(size[1] * 0.56f);
+        int w = size[0], h = Catalog.isApp(row.kind) ? size[1] : Math.round(size[1] * 0.56f);
         String labels = cfg.get(Config.LABELS);
         int accent = cfg.accent();
         int index = 0, restore = -1;
@@ -718,11 +1032,7 @@ public final class Home extends Activity {
                 if (has) {
                     Tile tile = (Tile) v;
                     lastFocusedKind = tile.kind;
-                    if (Catalog.APPS.equals(tile.kind)) {
-                        lastAppId = tile.item.id;
-                    } else {
-                        lastInputId = tile.item.id;
-                    }
+                    lastIds.put(tile.kind, tile.item.id);
                     focusBackground(tile.item);
                 }
             });
@@ -739,14 +1049,14 @@ public final class Home extends Activity {
             }
             if (it.id.equals(keep)) restore = index;
             index++;
-            if (Catalog.APPS.equals(row.kind) && (!it.artRequested
+            if (Catalog.isApp(row.kind) && (!it.artRequested
                     || "afterglow".equals(cfg.get(Config.TILE_STYLE)) && it.icon == null)) loadArt(it);
         }
         row.setVisible(!shown.isEmpty());
+        adjustAppRowPosition();
         if (shown.isEmpty()) {
             // Nothing is left to come back to: forget the tile that used to be here.
-            if (Catalog.APPS.equals(row.kind)) lastAppId = null;
-            else lastInputId = null;
+            lastIds.remove(row.kind);
         }
         if (restore >= 0) {
             target.getChildAt(restore).requestFocus();
@@ -757,14 +1067,62 @@ public final class Home extends Activity {
         }
     }
 
+    private boolean isInputsHidden() {
+        if (inputs == null || !"on".equals(cfg.get(Config.INPUTS))) return true;
+        return inputs.title.getVisibility() != View.VISIBLE;
+    }
+
+    private int appRowShift() {
+        int titleH = apps.title.getHeight();
+        if (titleH <= 0) {
+            apps.title.measure(
+                    View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
+                    View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
+            titleH = apps.title.getMeasuredHeight();
+        }
+        if (titleH <= 0) titleH = dp(38);
+        int scrollH = cardSize()[1] + dp(46);
+        int desired = Math.round((titleH + scrollH) * 0.70f);
+
+        int screenH = getResources().getDisplayMetrics().heightPixels;
+        int headH = head != null && head.getHeight() > 0 ? head.getHeight() : 0;
+        if (headH <= 0 && head != null) {
+            head.measure(
+                    View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
+                    View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
+            headH = head.getMeasuredHeight();
+        }
+        if (headH <= 0) headH = dp(96);
+        int maxShift = Math.max(0, screenH - dp(40) - headH - titleH - scrollH - dp(32));
+        return Math.min(desired, maxShift);
+    }
+
+    private void adjustAppRowPosition() {
+        if (apps == null || apps.title == null) return;
+        ViewGroup.LayoutParams params = apps.title.getLayoutParams();
+        if (!(params instanceof LinearLayout.LayoutParams)) return;
+        LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) params;
+        // The library banner takes that space when it shows, and so does All apps. With Home
+        // position › Bottom the spacer already puts the apps on the bottom edge: the shift is
+        // measured from the display, not the page, and could push them below it.
+        int targetMargin = (!atBottom() && !"grid".equals(cfg.get(Config.LAYOUT)) && isInputsHidden()
+                && !heroShown() && allApps.title.getVisibility() != View.VISIBLE) ? appRowShift() : 0;
+        if (lp.topMargin != targetMargin) {
+            lp.topMargin = targetMargin;
+            apps.title.setLayoutParams(lp);
+        }
+    }
+
     private void loadArt(Item it) {
         it.artRequested = true;
-        boolean cornerIcon = "afterglow".equals(cfg.get(Config.TILE_STYLE));
+        Runnable job = artJob(it, "afterglow".equals(cfg.get(Config.TILE_STYLE)));
         io.execute(() -> {
-            Catalog.art(getPackageManager(), it, cornerIcon);
+            job.run();
             ui.post(() -> {
-                ViewGroup tiles = apps.tiles();
-                for (int i = 0; i < tiles.getChildCount(); i++) tiles.getChildAt(i).invalidate();
+                for (Row row : new Row[] {apps, allApps}) {
+                    ViewGroup tiles = row.tiles();
+                    for (int i = 0; i < tiles.getChildCount(); i++) tiles.getChildAt(i).invalidate();
+                }
                 if (focusedItem() == it) focusBackground(it);
             });
         });
@@ -777,7 +1135,8 @@ public final class Home extends Activity {
 
     private void focusBackground(Item it) {
         String mode = cfg.get(Config.BACKGROUND);
-        if (!resumed || !"adaptive".equals(mode) && !"adaptive-tint".equals(mode)) return;
+        boolean glow = "aurora".equals(mode);
+        if (!resumed || !"adaptive".equals(mode) && !"adaptive-tint".equals(mode) && !glow) return;
         if ("adaptive-tint".equals(mode) && !tintWallpaper) return;
         if (it != null && it.info != null && it.backgroundColor == 0 && !it.colorRequested
                 && (it.banner != null || it.icon != null)) {
@@ -789,6 +1148,11 @@ public final class Home extends Activity {
                     if (focusedItem() == it) focusBackground(it);
                 });
             });
+        }
+        if (glow) {
+            // FALLBACK is a neutral grey: the night palette, same as no colour yet
+            aurora.seed(it == null || it.backgroundColor == FocusColor.FALLBACK ? 0 : it.backgroundColor);
+            return;
         }
         int color = it == null || it.backgroundColor == 0 ? FocusColor.FALLBACK : it.backgroundColor;
         if ("adaptive-tint".equals(mode)) color = FocusColor.tint(color);
@@ -834,13 +1198,12 @@ public final class Home extends Activity {
      */
     private View rememberedTile(String kind) {
         if (kind == null) return null;
-        String id = Catalog.APPS.equals(kind) ? lastAppId : lastInputId;
+        String id = lastIds.get(kind);
         if (id == null) return null;
         View v = findTile(kind, id);
         if (v == null) {
             // The tile is gone: the row was rebuilt without it.
-            if (Catalog.APPS.equals(kind)) lastAppId = null;
-            else lastInputId = null;
+            lastIds.remove(kind);
         }
         return v;
     }
@@ -848,7 +1211,8 @@ public final class Home extends Activity {
     /** The tile with this id in the row of {@code kind}, or null when there is none. */
     private View findTile(String kind, String id) {
         if (kind == null || id == null) return null;
-        Row row = Catalog.APPS.equals(kind) ? apps : inputs;
+        Row row = row(kind);
+        if (row == null || row.title.getVisibility() != View.VISIBLE) return null;
         ViewGroup tiles = row.tiles();
         for (int i = 0; i < tiles.getChildCount(); i++) {
             View v = tiles.getChildAt(i);
@@ -861,12 +1225,40 @@ public final class Home extends Activity {
         return null;
     }
 
+    private Row[] rows() {
+        return new Row[] {apps, allApps, inputs};
+    }
+
+    private Row row(String kind) {
+        for (Row row : rows()) if (row.kind.equals(kind)) return row;
+        return null;
+    }
+
+    /** The next nonempty section in this direction, skipping hidden sections. */
+    private View adjacentTile(String kind, int step, View from) {
+        Row[] sections = rows();
+        for (int i = 0; i < sections.length; i++) {
+            if (!sections[i].kind.equals(kind)) continue;
+            for (int j = i + step; j >= 0 && j < sections.length; j += step) {
+                Row next = sections[j];
+                if (next.title.getVisibility() != View.VISIBLE) continue;
+                View remembered = rememberedTile(next.kind);
+                if (remembered != null) return remembered;
+                View nearest = nearest(next.tiles(), from);
+                if (nearest != null) return nearest;
+            }
+            break;
+        }
+        return null;
+    }
+
     private void focusFirst() {
-        apps.scroll.scrollTo(0, 0);
-        inputs.scroll.scrollTo(0, 0);
-        View first = apps.tiles().getChildAt(0);
-        if (first == null) first = inputs.tiles().getChildAt(0);
-        landed = apps.tiles().getChildCount() > 0;
+        View first = null;
+        for (Row row : rows()) {
+            row.scroll.scrollTo(0, 0);
+            if (first == null) first = row.tiles().getChildAt(0);
+        }
+        landed = apps.tiles().getChildCount() > 0 || allApps.tiles().getChildCount() > 0;
         if (first == null) first = chips.get(0);
         first.requestFocus();
     }
@@ -925,8 +1317,27 @@ public final class Home extends Activity {
             tint.setBackgroundColor(Color.TRANSPARENT);
             root.setBackgroundColor(cfg.background());
         }
-        int dim = Integer.parseInt(cfg.get(Config.DIM));
-        shade.set(dim, scene != null || file != null, "day".equals(scene));
+        boolean glow = "aurora".equals(mode);
+        if (glow) {
+            aurora.setVisibility(View.VISIBLE);
+            if (resumed) aurora.start();
+            focusBackground(focusedItem());
+        } else if (aurora.getVisibility() != View.GONE) {
+            aurora.release();
+            aurora.setVisibility(View.GONE);
+        }
+        File video = "video".equals(mode) ? cfg.video() : null;
+        if (video != null) {
+            backdrop.setVisibility(View.VISIBLE);
+            if (resumed) backdrop.play(video);
+        } else if (backdrop.getVisibility() != View.GONE) {
+            backdrop.play(null);
+            backdrop.setVisibility(View.GONE);
+        }
+        int dim = cfg.dim();
+        // The fork's scrim over every picture (a scene, a wallpaper, the aurora glow or the
+        // video), brighter over the daylight scene so the sand stays visible.
+        shade.set(dim, scene != null || file != null || glow || video != null, "day".equals(scene));
         String key = scene != null ? "scene:" + scene
                 : file == null ? null : file.getPath() + ":" + file.lastModified();
         if (key == null ? wallKey == null : key.equals(wallKey)) return;
@@ -997,23 +1408,58 @@ public final class Home extends Activity {
 
     /**
      * Fire OS answers the generic settings action with a stub that reopens Amazon's home, which
-     * Guard then replaces with ours. The TV settings entry point opens the real settings screen.
+     * Guard then replaces with ours. The TV settings entry point opens the real settings screen,
+     * except on Fire OS 6, where that page draws off the top of the screen: see FireSettings.
      */
     private void openSettings() {
         Intent tvSettings = new Intent(Intent.ACTION_MAIN)
                 .addCategory("android.intent.category.LEANBACK_SETTINGS");
+        if (FireSettings.applies(getPackageManager(), tvSettings)) {
+            settingsList();
+            return;
+        }
         boolean found = tvSettings.resolveActivity(getPackageManager()) != null;
         launch(found ? tvSettings : new Intent(Settings.ACTION_SETTINGS), null);
     }
 
+    private void settingsList() {
+        List<Item> sections = FireSettings.sections(this);
+        CharSequence[] labels = new CharSequence[sections.size()];
+        for (int i = 0; i < labels.length; i++) labels[i] = sections.get(i).label;
+        new AlertDialog.Builder(this, Ui.DIALOG)
+                .setTitle(R.string.settings)
+                .setItems(labels, (d, which) -> {
+                    Item s = sections.get(which);
+                    if (Guard.AMAZON.equals(s.id)) Guard.pause();
+                    launch(new Intent(s.intent), null);
+                })
+                .show();
+    }
+
+    /**
+     * On Fire OS 8, and on a Fire TV Cube on Fire OS 7, the Appstore's launcher entry opens
+     * Amazon's home with its apps grid, which Guard then replaces with ours, so the tile seemed
+     * to do nothing (#133). Its store screen is opened instead; where the entry works, it shows
+     * that same screen.
+     */
+    private Intent appIntent(Item it) {
+        if (APPSTORE.equals(it.id)) {
+            Intent store = new Intent(Intent.ACTION_MAIN)
+                    .setClassName(APPSTORE, APPSTORE + ".ade.ADEHomeActivity");
+            if (store.resolveActivity(getPackageManager()) != null) return store;
+        }
+        return new Intent(it.intent);
+    }
+
     private void open(Tile t) {
-        if (Catalog.APPS.equals(t.kind)) {
-            launch(new Intent(t.item.intent), t.item.id);
+        if (Catalog.isApp(t.kind)) {
+            launch(appIntent(t.item), t.item.id);
             return;
         }
         Intent own = Input.intent(this, cfg, t.item, Catalog.label(cfg, t.item));
-        // The built-in screen goes on top of this one in the same task, so BACK returns here and
-        // the HOME takeover's singleTask relaunch clears it. NEW_TASK | RESET_TASK_IF_NEEDED on an
+        // The built-in screen goes on top of this one in the same task, so BACK returns here. On
+        // HOME, Guard's singleTask relaunch clears it, and Keeper finishes it before bringing the
+        // task forward (Input.finishIfOpen). NEW_TASK | RESET_TASK_IF_NEEDED on an
         // activity of the task that is already in front only brings that task forward and starts
         // nothing (ActivityStarter.complyActivityFlags), so it is started plainly.
         if (own != null) startActivity(own);
@@ -1023,46 +1469,87 @@ public final class Home extends Activity {
     private void launch(Intent i, String pkg) {
         if (Guard.AMAZON.equals(pkg)) Guard.pause();
         try {
-            startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED));
+            // No transition: on a warm start of an app with a trampoline activity, such as
+            // Prime Video, the animation showed home again between the two (#169).
+            startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED),
+                    ActivityOptions.makeCustomAnimation(this, 0, 0).toBundle());
             if (pkg != null) Recent.opened(this, pkg);
         } catch (ActivityNotFoundException | SecurityException e) {
-            Toast.makeText(this, "Could not open that", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, R.string.could_not_open, Toast.LENGTH_SHORT).show();
         }
     }
 
     private void menu(Tile t) {
+        if (locked()) return;
+        if (Catalog.ALL_APPS.equals(t.kind)) {
+            boolean pinned = Catalog.shown(cfg, Catalog.APPS, t.item);
+            new AlertDialog.Builder(this, Ui.DIALOG)
+                    .setTitle(Catalog.label(cfg, t.item))
+                    .setItems(new String[] {getString(pinned ? R.string.tile_unpin : R.string.tile_pin),
+                            getString(R.string.tile_rename), getString(R.string.tile_app_info)}, (d, which) -> {
+                        if (which == 0) {
+                            Catalog.setShown(cfg, Catalog.APPS, t.item, !pinned);
+                            render(apps);
+                            render(allApps);
+                        } else if (which == 1) {
+                            rename(t);
+                        } else {
+                            appInfo(t);
+                        }
+                    })
+                    .show();
+            return;
+        }
         boolean app = Catalog.APPS.equals(t.kind);
-        String[] actions = app
-                ? new String[] {"Move", "Rename", "Hide", "App info"}
-                : new String[] {"Move", "Rename", "Hide"};
+        boolean pinning = app && "on".equals(cfg.get(Config.ALL_APPS));
+        // Icon picks from the chosen pack, so it is only offered while that pack is installed.
+        boolean icon = app && iconPacks.containsKey(cfg.get(IconPack.KEY, IconPack.OFF));
+        List<Integer> menu = new ArrayList<>();
+        menu.add(R.string.tile_move);
+        menu.add(R.string.tile_rename);
+        if (icon) menu.add(R.string.tile_icon);
+        menu.add(pinning ? R.string.tile_unpin : R.string.tile_hide);
+        if (app) menu.add(R.string.tile_app_info);
+        String[] actions = new String[menu.size()];
+        for (int i = 0; i < actions.length; i++) actions[i] = getString(menu.get(i));
         new AlertDialog.Builder(this, Ui.DIALOG)
                 .setTitle(Catalog.label(cfg, t.item))
                 .setItems(actions, (d, which) -> {
-                    switch (which) {
-                        case 0:
+                    switch (menu.get(which)) {
+                        case R.string.tile_move:
                             if (t.getParent() == null) break;
                             if (app && recentFor(t.kind) != null) {
-                                Toast.makeText(this, "App order is Recently used. Pick Your order "
-                                        + "in Options to move tiles.", Toast.LENGTH_LONG).show();
+                                Toast.makeText(this, R.string.move_needs_order, Toast.LENGTH_LONG).show();
                                 break;
                             }
                             moving = t;
                             t.setMoving(true);
                             break;
-                        case 1:
+                        case R.string.tile_rename:
                             rename(t);
                             break;
-                        case 2:
+                        case R.string.tile_icon:
+                            startActivity(new Intent(this, IconPicker.class)
+                                    .putExtra(IconPicker.APP, t.item.id)
+                                    .putExtra(IconPicker.LABEL, Catalog.label(cfg, t.item).toString()));
+                            break;
+                        case R.string.tile_hide:
+                        case R.string.tile_unpin:
                             Catalog.setShown(cfg, t.kind, t.item, false);
                             render(app ? apps : inputs);
-                            Toast.makeText(this, "Hidden. Bring it back from Options.", Toast.LENGTH_SHORT).show();
+                            Toast.makeText(this, pinning ? R.string.unpinned_toast : R.string.hidden_toast,
+                                    Toast.LENGTH_SHORT).show();
                             break;
                         default:
-                            launch(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                                    Uri.fromParts("package", t.item.id, null)), null);
+                            appInfo(t);
                     }
                 })
                 .show();
+    }
+
+    private void appInfo(Tile t) {
+        launch(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.fromParts("package", t.item.id, null)), null);
     }
 
     private void rename(Tile t) {
@@ -1075,18 +1562,18 @@ public final class Home extends Activity {
         box.addView(field);
         String key = "name." + t.item.id;
         AlertDialog d = new AlertDialog.Builder(this, Ui.DIALOG)
-                .setTitle("Rename")
+                .setTitle(R.string.rename_title)
                 .setView(box)
-                .setPositiveButton("Save", (dialog, w) -> {
+                .setPositiveButton(R.string.save, (dialog, w) -> {
                     String name = field.getText().toString().trim();
                     cfg.set(key, name.equals(t.item.label.toString()) ? null : name);
                     apply();
                 })
-                .setNeutralButton("Original", (dialog, w) -> {
+                .setNeutralButton(R.string.original, (dialog, w) -> {
                     cfg.set(key, null);
                     apply();
                 })
-                .setNegativeButton("Cancel", null)
+                .setNegativeButton(R.string.cancel, null)
                 .create();
         d.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE);
         d.show();

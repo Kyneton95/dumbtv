@@ -56,44 +56,71 @@ public final class Options extends Activity {
         scroll.addView(list);
 
         TextView title = Ui.text(this, 34, Ui.TEXT, Ui.LIGHT);
-        title.setText("Options");
+        title.setText(R.string.options);
         title.setLetterSpacing(-0.01f);
         title.setPadding(dp(18), 0, 0, dp(10));
         list.addView(title);
 
         TextView intro = Ui.text(this, 15, Ui.FAINT, Ui.REGULAR);
-        intro.setText("Changes save as you make them.");
+        intro.setText(R.string.options_intro);
         intro.setPadding(dp(18), 0, 0, dp(12));
         list.addView(intro);
 
-        header(list, "Appearance");
-        addChoices(list, Config.ACCENT, Config.TILES, Config.LABELS, Config.CLOCK,
-                Config.BACKGROUND, Config.DIM, Config.ROTATE);
-        list.addView(action("Next background", () -> {
+        // Picture: what the home screen shows behind the rows. The fork's scenes, scrim and
+        // dim come first; Tiles, Layout and Labels below are its own look; Chip style and Tile
+        // fill came from upstream and sit with them.
+        header(list, R.string.group_appearance);
+        addChoices(list, Config.ACCENT, Config.BACKGROUND, Config.DIM, Config.ROTATE);
+        list.addView(action(getString(R.string.next_wallpaper), () -> {
             if (cfg.nextBackground()) refresh();
         }));
+        addChoices(list, Config.TILE_STYLE, Config.TILE_FILL, Config.CHIPS);
 
-        header(list, "Home screen");
-        addChoices(list, Config.LAYOUT, Config.INPUTS, Config.SWITCH);
-        list.addView(action("Apps shown", () -> pick(Catalog.APPS)));
-        list.addView(action("Inputs shown", () -> pick(Catalog.INPUTS)));
-        list.addView(action("Reset order, names and hidden tiles", this::reset));
+        // Layout: what the rows show and where they sit.
+        header(list, R.string.group_layout);
+        addChoices(list, Config.TILES, Config.LAYOUT, Config.POSITION, Config.LABELS, Config.CLOCK,
+                Config.MEMORY);
+        list.addView(action(getString(R.string.apps_on_home), () -> pick(Catalog.APPS)));
+        list.addView(action(getString(R.string.inputs_on_home), () -> pick(Catalog.INPUTS)));
+        list.addView(action(getString(R.string.reset_layout), this::reset));
 
-        header(list, "System");
-        list.addView(action("Open Amazon's home screen", () -> {
+        // Apps and inputs: the sections, the order and the way in.
+        header(list, R.string.group_home);
+        addChoices(list, Config.ORDER, Config.ALL_APPS, Config.INPUTS, Config.SWITCH);
+        TvInputManager tv = (TvInputManager) getSystemService(Context.TV_INPUT_SERVICE);
+        List<Item> inputs = Catalog.inputs(this, tv);
+        if (!inputs.isEmpty()) list.addView(choice(Input.choice(cfg, inputs)));
+        list.addView(action(getString(R.string.export_settings), this::export));
+
+        // Look of the apps themselves.
+        header(list, R.string.group_apps);
+        LinearLayout packRow = new LinearLayout(this);
+        packRow.setOrientation(LinearLayout.VERTICAL);
+        list.addView(packRow);
+        // Finding the packs opens every theme app's resources: keep it off the UI thread.
+        new Thread(() -> {
+            Config.Choice packs = IconPack.choice(IconPack.installed(getPackageManager()),
+                    getString(R.string.icon_pack_off), getString(R.string.icon_pack_none));
+            runOnUiThread(() -> {
+                if (!isDestroyed()) packRow.addView(choice(packs));
+            });
+        }, "icon-packs").start();
+        addChoices(list, Config.LIBRARY);
+
+        header(list, R.string.group_system);
+        addChoices(list, Config.LOCK);
+        list.addView(action(getString(R.string.open_amazon_home), () -> {
             Guard.amazon(this);
             finish();
         }));
+        list.addView(gap());
 
         TextView about = Ui.text(this, 13, Ui.FAINT, Ui.REGULAR);
         about.setLineSpacing(0, 1.45f);
         about.setPadding(dp(18), dp(30), 0, 0);
-        about.setText("Settings: " + cfg.dir + "/" + Config.FILE
-                + "\nBuilt-in scenes: Daylight, Aurora, Dunes at dusk and Moonlit coast. Auto: daylight 09:00-17:00, dunes 05:00-09:00 and 17:00-20:00, coast 20:00-00:00, aurora 00:00-05:00."
-                + "\nCustom wallpaper: put one wallpaper.jpg (or .png/.webp) beside that file, or several in "
-                + Config.WALLPAPERS + "/, then pick Image file or Adaptive wallpaper tint."
-                + "\nOn Fire OS 6/7 you can adb push them; Fire OS 8 blocks adb from that folder."
-                + "\nNo internet permission. No tracking, no ads, no accounts.");
+        about.setText(getString(R.string.about, cfg.dir + "/" + Config.FILE, Config.WALLPAPERS,
+                "/sdcard/Android/media/" + getPackageName() + "/", Library.FILE, Library.DIR,
+                Config.SCENES_WORDS, Config.AUTO_WORDS));
         list.addView(about);
 
         setContentView(scroll);
@@ -124,7 +151,7 @@ public final class Options extends Activity {
 
     private View choice(Config.Choice c) {
         LinearLayout row = row();
-        TextView name = label(c.title);
+        TextView name = label(Text.title(this, c));
         TextView value = Ui.text(this, 17, Ui.MUTED, Ui.MEDIUM);
         value.setGravity(Gravity.END);
         row.addView(name, new LinearLayout.LayoutParams(0, WRAP, 1f));
@@ -138,7 +165,7 @@ public final class Options extends Activity {
         });
         Runnable show = () -> {
             boolean focused = row.isFocused();
-            String text = c.name(cfg.get(c));
+            String text = Text.name(this, c, cfg.get(c));
             if (c == Config.ACCENT) {
                 SpannableString s = new SpannableString("●  " + text);
                 s.setSpan(new ForegroundColorSpan(cfg.accent()), 0, 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
@@ -151,11 +178,14 @@ public final class Options extends Activity {
             value.setTextColor(focused ? Ui.TEXT : Ui.MUTED);
             String mode = cfg.get(Config.BACKGROUND);
             boolean image = "image".equals(mode) || "adaptive-tint".equals(mode);
-            boolean scenic = cfg.scene() != null || image;
+            // Dim applies to anything drawn behind the rows: a scene, a picture, the aurora glow
+            // or the video. Rotation only to the wallpapers it cycles.
+            boolean scenic = cfg.scene() != null || image || "aurora".equals(mode) || "video".equals(mode);
             boolean off = (c == Config.DIM && !scenic)
                     || (c == Config.ROTATE && !image)
-                    || (c == Config.SWITCH && "off".equals(cfg.get(Config.INPUTS)));
-            row.setAlpha(off ? 0.35f : 1f);
+                    || (c == Config.SWITCH && "off".equals(cfg.get(Config.INPUTS)))
+                    || (c == Config.ALL_APPS && "on".equals(cfg.get(Config.LOCK)));
+            row.setAlpha(off ? 0.4f : 1f);
         };
         row.setOnFocusChangeListener((v, has) -> show.run());
         refreshers.add(show);
@@ -164,13 +194,15 @@ public final class Options extends Activity {
     }
 
     private boolean step(Config.Choice c, int by) {
-        int i = Arrays.asList(c.values).indexOf(cfg.get(c));
         int n = c.values.length;
+        // Nothing to switch to, as Icon pack with none installed: keep what is saved, so a pack
+        // that comes back is still the chosen one.
+        if (n < 2) return true;
+        int i = Arrays.asList(c.values).indexOf(cfg.get(c));
         cfg.set(c.key, c.values[((i + by) % n + n) % n]);
         refresh();
         if (c == Config.LOCK && "on".equals(cfg.get(c))) {
-            Toast.makeText(this, "Options and Settings are hidden on the home screen now. "
-                    + "Hold \u2630 Menu for " + Home.UNLOCK_MS / 1000 + " seconds to come back here.",
+            Toast.makeText(this, getString(R.string.lock_on, (int) (Home.UNLOCK_MS / 1000)),
                     Toast.LENGTH_LONG).show();
         }
         return true;
@@ -216,9 +248,9 @@ public final class Options extends Activity {
         return v;
     }
 
-    private void header(LinearLayout list, String text) {
+    private void header(LinearLayout list, int title) {
         TextView v = Ui.text(this, 13, Ui.FAINT, Ui.MEDIUM);
-        v.setText(text.toUpperCase(java.util.Locale.ROOT));
+        v.setText(getString(title).toUpperCase(java.util.Locale.ROOT));
         v.setLetterSpacing(0.18f);
         v.setPadding(dp(18), dp(28), 0, dp(8));
         list.addView(v);
@@ -235,20 +267,33 @@ public final class Options extends Activity {
             on[i] = Catalog.shown(cfg, kind, items.get(i));
         }
         new AlertDialog.Builder(this, Ui.DIALOG)
-                .setTitle(Catalog.APPS.equals(kind) ? "Apps on home screen" : "Inputs on home screen")
+                .setTitle(Catalog.APPS.equals(kind) ? R.string.apps_on_home : R.string.inputs_on_home)
                 .setMultiChoiceItems(names, on, (d, which, checked) ->
                         Catalog.setShown(cfg, kind, items.get(which), checked))
-                .setPositiveButton("Done", null)
+                .setPositiveButton(R.string.done, null)
                 .show();
+    }
+
+    private void export() {
+        java.io.File copy = cfg.export();
+        Toast.makeText(this, copy == null ? getString(R.string.export_failed)
+                : getString(R.string.export_done, copy.getPath()), Toast.LENGTH_LONG).show();
     }
 
     private void reset() {
         new AlertDialog.Builder(this, Ui.DIALOG)
-                .setTitle("Reset the home screen layout?")
-                .setMessage("Order, names and hidden tiles go back to default. Colors and sizes stay.")
-                .setPositiveButton("Reset", (d, w) -> cfg.removePrefix("name.", "apps.", "inputs."))
-                .setNegativeButton("Cancel", null)
+                .setTitle(R.string.reset_title)
+                .setMessage(R.string.reset_message)
+                .setPositiveButton(R.string.reset, (d, w) -> cfg.removePrefix("name.", "apps.", "inputs.", IconPack.CHOSEN))
+                .setNegativeButton(R.string.cancel, null)
                 .show();
+    }
+
+    /** A little air between groups of related rows. */
+    private View gap() {
+        View v = new View(this);
+        v.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(6)));
+        return v;
     }
 
     private int dp(float v) {

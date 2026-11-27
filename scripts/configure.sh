@@ -63,7 +63,7 @@ fi
 ALEXA=$(answer "$ALEXA_ARG" "Keep Alexa and the remote's voice button? (no = Alexa and the microphone app are switched off)" 1)
 LAUNCHER=$(answer "$LAUNCHER_ARG" "Replace Amazon's home screen with dumbtv home (open source, no ads, no internet access)?" 1)
 DNSFILTER=$(answer "$DNSFILTER_ARG" "Run the DNS filter on the TV (blocks Amazon telemetry and stops automatic updates)?" 1)
-SYSTEM_DNS=$(answer "$SYSTEM_DNS_ARG" "Fire OS 6 only: let system apps bypass the filter so the clock syncs? Amazon's system-user apps go unfiltered too" 0)
+SYSTEM_DNS=$(answer "$SYSTEM_DNS_ARG" "Fire OS 6 and 8: let system apps bypass the filter so the clock syncs? Only if the clock stays wrong; Amazon's system-user apps go unfiltered too" 0)
 # Default no: YouTube is the app people actually watch. scripts/youtube.sh is the
 # only thing that touches it, and only when this is 1.
 if [[ $(answer "$YOUTUBE_ARG" "Replace the YouTube app with SmartTube (no ads, no Shorts)? Your YouTube account and subscriptions are untouched" 0) == 1 ]]; then
@@ -84,8 +84,15 @@ if [[ $ASSUME_YES == 0 && -z $KEEP_ARG ]]; then
   KEEP="$KEEP $more"
 fi
 
-KEEP=$(printf '%s' "$KEEP" | xargs)
-EXTRA=$(printf '%s' "$EXTRA" | xargs)
+# awk, not xargs: xargs gives up on a stray quote and the whole list was dropped unnoticed.
+KEEP=$(printf '%s\n' "$KEEP" | awk '{$1=$1; print}')
+EXTRA=$(printf '%s\n' "$EXTRA" | awk '{$1=$1; print}')
+# dumbtv.conf is sourced by every script, so only package names may go into it: a quote
+# would break every script, and $(...) would run as a command each time one starts.
+for p in $KEEP $EXTRA; do
+  [[ $p =~ ^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$ ]] ||
+    die "'$p' is not a package name (like com.netflix.ninja); data/apps.txt maps app names to packages"
+done
 
 # A keep entry that is on no list would protect nothing; it is almost always a typo.
 known=$(cat "$DATA"/fireos*/packages.txt "$DATA"/fireos/alexa.txt "$DATA"/fireos*/user-apps.txt 2>/dev/null |
@@ -103,6 +110,8 @@ done
 # Not asked: an advanced switch for one filter problem (docs/TROUBLESHOOTING.md). Keep a set value.
 FILTER_AUTOSTART=$([[ -f $CONF ]] && sed -n 's/^FILTER_AUTOSTART=//p' "$CONF" | tail -1)
 FILTER_AUTOSTART=${FILTER_AUTOSTART:-1}
+FILTER_ALWAYS_ON=$([[ -f $CONF ]] && sed -n 's/^FILTER_ALWAYS_ON=//p' "$CONF" | tail -1)
+FILTER_ALWAYS_ON=${FILTER_ALWAYS_ON:-1}
 # Not asked. Resolver IPs for names the local list does not cover. Empty keeps the router.
 if [[ $DNS_UPSTREAM_SET == 1 ]]; then
   DNS_UPSTREAM=$DNS_UPSTREAM_ARG
@@ -135,13 +144,14 @@ DNSFILTER=$DNSFILTER
 SYSTEM_DNS=$SYSTEM_DNS
 YOUTUBE=$YOUTUBE
 FILTER_AUTOSTART=$FILTER_AUTOSTART
+FILTER_ALWAYS_ON=$FILTER_ALWAYS_ON
 DNS_UPSTREAM="$DNS_UPSTREAM"
 EOF_CONF
 
 # Prove the file before anyone sources it.
 # shellcheck disable=SC1090
 source "$CONF"
-for v in PRIME ALEXA LAUNCHER DNSFILTER SYSTEM_DNS YOUTUBE FILTER_AUTOSTART; do
+for v in PRIME ALEXA LAUNCHER DNSFILTER SYSTEM_DNS YOUTUBE FILTER_AUTOSTART FILTER_ALWAYS_ON; do
   case ${!v} in 0|1) ;; *) die "$v must be 0 or 1 in $CONF" ;; esac
 done
 

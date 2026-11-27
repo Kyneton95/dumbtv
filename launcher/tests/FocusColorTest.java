@@ -29,8 +29,9 @@ public final class FocusColorTest {
         check("Amber".equals(Config.ACCENT.name("amber")), "amber accent unchanged");
 
         // Auto scene boundaries, exactly as documented in Options.
-        check("aurora".equals(Config.autoScene(0)), "00:00 aurora");
-        check("aurora".equals(Config.autoScene(4)), "04:59 aurora");
+        // The night scene is "night" from 1.15: upstream 1.12 keeps "aurora" for its glow.
+        check("night".equals(Config.autoScene(0)), "00:00 night");
+        check("night".equals(Config.autoScene(4)), "04:59 night");
         check("dunes".equals(Config.autoScene(5)), "05:00 dunes");
         check("dunes".equals(Config.autoScene(8)), "08:59 dunes");
         check("day".equals(Config.autoScene(9)), "09:00 daylight");
@@ -43,8 +44,9 @@ public final class FocusColorTest {
 
         // Next background starts from Auto's resolved scene and then becomes explicit.
         check("coast".equals(Config.nextSceneValue("auto", 18)), "auto dusk -> coast");
-        check("aurora".equals(Config.nextSceneValue("coast", 18)), "coast -> aurora");
-        check("day".equals(Config.nextSceneValue("aurora", 18)), "aurora -> day");
+        check("night".equals(Config.nextSceneValue("coast", 18)), "coast -> night");
+        check("day".equals(Config.nextSceneValue("night", 18)), "night -> day");
+        check(Config.nextSceneValue("aurora", 18) == null, "the aurora glow has no next scene");
         check("dunes".equals(Config.nextSceneValue("day", 18)), "day -> dunes");
         check(Config.nextSceneValue("black", 18) == null, "solid background has no next scene");
 

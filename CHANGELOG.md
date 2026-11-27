@@ -1,7 +1,69 @@
 # Changelog
 
 Changes in this fork relative to upstream dumbtv home. Upstream baseline:
-[dumbtv home 1.1](https://github.com/humblemuzzu/dumbtv).
+[dumbtv home 1.12](https://github.com/humblemuzzu/dumbtv).
+
+## 1.15 — 2026-11-27
+
+**Sync with upstream main (launcher 1.12, 209 commits), keeping the fork's look.**
+
+Merged: everything upstream released after 1.6, as usability and function, with an
+aesthetic upstream change kept only where it adds something. The fork's four scenes,
+its scrim, its 64 sp clock and larger type, its grouped Options, its soft focus halo
+and its fast HOME path stay.
+
+Usability and function taken from upstream:
+
+- **All apps section**, sorted alphabetically below the pinned apps, with Pin/Unpin.
+- **Icon packs** (ADW/Nova), picked per app with the icon picker; sharp icons for apps
+  without a TV banner.
+- **Library banner** of hand-picked titles with deep links, and `scripts/library.sh`.
+- **Live TV tile** for a tuner on Fire TV Edition televisions.
+- **Show on startup** (`wake_input`) and `idle_input`, so the TV can wake to an input.
+- **Home position** (rows at the bottom), **Chip style** (icon buttons).
+- **Export settings for adb pull**, for Fire OS 8, where adb cannot read the app folder.
+- **Fire OS 6 settings list**, and a clearer message when parental controls block HOME.
+- **Six languages**: English, German, Spanish, Italian, French and Portuguese (Brazil).
+- **HOME fixes**: 1.7's retained retry (a throttled HOME event is not lost), 1.10's
+  standby fix (the launch is a wakeup alarm, so the TV no longer wakes on Amazon's home),
+  1.11/1.12's guard rebinding, and upstream's own cover path kept as the fallback under
+  the fork's fast `moveToFront` path.
+- **Appstore tile** opens the store on Fire OS 7 and 8.
+- **Filters.** The DNS filter restarts after Android kills it, keeps the pushed list
+  through a config merge, and no longer rebuilds its VPN during boot. `debloat.sh` turns
+  back on packages an older dumbtv disabled (Prime Video's `com.amazon.firebat`),
+  `verify.sh` warns about them and about Data Saver, and `youtube.sh` handles Fire OS 8.
+- **Lists and catalog.** The Android TV list (+42 packages), 19 more packages Fire OS
+  must never lose (Amlogic inputs, HbbTV), `com.amazon.diode` protected, and 29 more
+  device reports: 65 devices.
+
+Aesthetic changes taken where they add value:
+
+- **Aurora glow and video backgrounds** (upstream's `aurora` and `video`): live
+  backgrounds that run only while the home screen is in front. The fork's own night
+  scene is now **Aurora scene** and saved as `night`, so the two share no name. An
+  existing `background=aurora` keeps showing the night scene and is rewritten to
+  `night` once, on the first start.
+- **See-through tile fill** (opt-in, solid by default) and the **bigger clock
+  placement** of Home position › Bottom.
+- **Background dim** now covers scenes, wallpapers, aurora and video alike, and defaults
+  to 40 % (it was 0). `dim` is read defensively: a value this build does not list falls
+  back to 40 instead of crashing the home screen.
+- **Options is grouped**: Picture, Layout, Home screen, Apps, System.
+
+Not taken:
+
+- Upstream's 136 KB figure, its smaller clock and type, and its single flat dim over
+  pictures: the fork's look is the reason it exists.
+- Nothing else. The default background was kept at Auto, and the dim default (the one default
+  that changed, see above) is documented in [launcher/README.md](launcher/README.md).
+
+Tests: the build passes, and the host-side Java tests (ConfigTest with new migration and
+dim cases, FocusColorTest, AppSectionsTest, MeterTest, LibraryTest, HomeRetryTest,
+OwnWindowTest, GridGeometryTest, IconMatchTest, AuroraPaletteTest) and the script suite
+pass. The launcher changes have not yet been run on a TV.
+
+APK: 791,735 bytes, versionCode 16.
 
 ## 1.14 — 2026-10-29
 

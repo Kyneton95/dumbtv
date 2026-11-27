@@ -15,18 +15,22 @@ Fire OS.
 
 ## What is different
 
-- **Upstream synced.** The launcher now carries upstream's grid layout, built-in
-  HDMI input screen, adaptive backgrounds, cover-based Fire OS 8 HOME fix, Afterglow
-  tile style, brand colors, memory meter, and recent-apps tracking — the full
-  upstream main as of this sync, not just the 1.2 release.
+- **Upstream synced to 1.12.** The launcher carries the full upstream main as of
+  25 November 2026: grid layout, built-in HDMI input screen, adaptive backgrounds,
+  Afterglow, brand colors, memory meter, recent apps, All apps, the library banner,
+  icon packs, the Live TV tile, wake/idle input, Home position, Aurora glow and video
+  backgrounds, six languages, and upstream's own HOME and standby fixes
+  (1.7 retained retry, 1.10 wakeup alarm, 1.11/1.12 guard rebinding).
 - **A new look.** Full-bleed ambient scenes, a layered scrim, a 64 sp light clock,
   larger 16:9 cards, a softer multi-cue focus state, and a redesigned Options
   screen.
-- **Four built-in scenes.** Daylight, Aurora, Dunes at dusk and Moonlit
-  coast are packed into the APK (1920×1080 WebP). `Auto` follows the clock:
+- **Four built-in scenes.** Daylight, Dunes at dusk, Moonlit coast and Aurora
+  scene are packed into the APK (1920×1080 WebP). `Auto` follows the clock:
   daylight 09:00–17:00, dunes 05:00–09:00 and 17:00–20:00, moonlit coast
-  20:00–00:00, aurora 00:00–05:00. `Next background` steps through them. No
-  download, no storage permission.
+  20:00–00:00, aurora scene 00:00–05:00. `Next background` steps through them. No
+  download, no storage permission. Upstream's own `background=aurora` glow keeps
+  its key, so the fork's night scene is saved as `night`; an old
+  `background=aurora` is read as the night scene once and rewritten.
 - **Fast Fire OS 8 HOME path.** On top of upstream's cover-based fix, Guard moves
   the existing Home task to the front first (`AppTask.moveToFront`, targeting the
   task whose base activity is `Home`) and keeps the cover/alarm path as fallback.
@@ -65,8 +69,10 @@ as documentation photos.
 
 ## Install
 
-The 1.14 release is published from this fork, and `install.sh` downloads it from
-this repository, verifies the pinned SHA-256, installs it and takes over HOME.
+The 1.15 release is published from this fork, and `install.sh` downloads it from
+this repository, verifies the pinned SHA-256, installs it and takes over HOME. It is
+signed with the same key as 1.13 and 1.14, so `adb install -r` updates in place and keeps
+`home.conf`.
 
 ```sh
 git clone https://github.com/Kyneton95/dumbtv.git && cd dumbtv   # or: git pull
@@ -80,12 +86,18 @@ build-tools. No Gradle.
 
 ## Fire TV Stick 4K Max (2nd gen, AFTKRT)
 
-Upstream currently lists the AFTKRT as **partial**. That is not a launcher
-failure: the [AFTKRT catalog entry](https://github.com/humblemuzzu/dumbtv/blob/main/catalog/devices/fireos-amazon-aftkrt.yaml)
-records that its contributor deliberately did not run `launcher.sh` or
-`dnsfilter.sh` (DNS filtering was handled network-wide by Pi-hole), so the full
-pass was incomplete. Upstream's own AFTKM entry also notes that the launcher 1.2
-Fire OS 8 HOME fix was confirmed on an AFTKRT in [PR #49](https://github.com/humblemuzzu/dumbtv/pull/49).
+Upstream lists the AFTKRT as **tested**: by 1.12 the
+[AFTKRT catalog entry](https://github.com/humblemuzzu/dumbtv/blob/main/catalog/devices/fireos-amazon-aftkrt.yaml)
+has six units, five of them full passes including two with dumbtv home. The original
+"partial" status came from a unit whose owner deliberately did not run `launcher.sh` or
+`dnsfilter.sh` (DNS filtering was handled network-wide by Pi-hole); it never meant the
+launcher had failed there.
+
+The 1.15 sync brings those AFTKRT findings into the fork: the
+[entry](catalog/devices/fireos-amazon-aftkrt.yaml) now records six units, including the
+sixth (RS8185.3898N), where the filter needed `always_on_vpn_app` removed to come up after
+a reboot. That finding belongs to a unit whose DNSFILTER setting was on; this fork's
+`dumbtv.conf` keeps `DNSFILTER=0`, so `dnsfilter.sh` does not touch it.
 
 On this fork the **launcher side is tested on an AFTKRT running Fire OS
 8.1.8.2**:
@@ -105,9 +117,11 @@ disabled with 13 privacy settings applied.
 
 - Amazon AFTKRT (Fire TV Stick 4K Max), Fire OS 8.1.8.2 (Android 11, SDK 30):
   look, scenes, HOME takeover, rapid HOME presses, full debloat + DNS filter pass
-  with `verify.sh` exiting 0. See the AFTKRT section above for what upstream's
-  "partial" status does and does not mean.
+  with `verify.sh` exiting 0.
 - The upstream project's Fire OS 6/7 paths are unchanged.
+- The 1.15 build (upstream 1.12 merged) builds cleanly and passes the host-side and
+  script test suites, but its launcher changes have **not yet been run on the TV**; see
+  [CHANGELOG.md](CHANGELOG.md#115--2026-11-27).
 
 ## Upstream, license and versioning
 
@@ -115,4 +129,5 @@ disabled with 13 privacy settings applied.
 - Not affiliated with or endorsed by upstream.
 - License: MIT (see [LICENSE](LICENSE)); the four scenes are original artwork
   generated for this fork.
-- Version: 1.14. See `launcher/version.env`; changes are in [CHANGELOG.md](CHANGELOG.md).
+- Version: 1.15, carrying upstream dumbtv main at launcher 1.12. See `launcher/version.env`;
+  changes are in [CHANGELOG.md](CHANGELOG.md).

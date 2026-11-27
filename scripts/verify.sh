@@ -156,6 +156,18 @@ if [[ -n $back ]]; then
   printf '%-10s %-38s %s\n' warn packages "enabled again:$back; run debloat.sh"
 fi
 
+# Older lists disabled packages now on never-disable.txt, Prime Video's among them (#175).
+# enabled=3 is a disable by a user or the shell; the system's own (2) is left alone.
+needed=""
+for p in $(list_of "$(fos never-disable.txt)" | awk '{print $1}'); do
+  grep -qxF "package:$p" <<<"$off" || continue
+  dev "dumpsys package $p" | grep -q 'User 0:.* enabled=3 ' || continue
+  needed="$needed $p"
+done
+if [[ -n $needed ]]; then
+  printf '%-10s %-38s %s\n' warn packages "off, but the TV needs them:$needed; run debloat.sh"
+fi
+
 current=$(dev 'settings list secure; settings list global' | tr -d '\r')
 reset=""; checked=0
 while read -r ns key value; do
@@ -168,6 +180,13 @@ if [[ -n $reset ]]; then
 else
   printf '%-10s %-38s %s\n' ok settings "$checked privacy settings as set"
 fi
+
+# lockdown.sh's Data Saver is what keeps the protected packages off metered networks.
+case $(dev 'cmd netpolicy get restrict-background' | tr -d '\r') in
+  *disabled*) printf '%-10s %-38s %s\n' warn data-saver "off, so protected packages use data freely; run lockdown.sh" ;;
+  *enabled*) printf '%-10s %-38s %s\n' ok data-saver "on" ;;
+  *) printf '%-10s %-38s %s\n' skip data-saver "could not read it" ;;
+esac
 dream=$(dream_package)
 if [[ -n $dream ]] && grep -qx "package:$dream" <<<"$off"; then
   printf '%-10s %-38s %s\n' warn screensaver "$dream is disabled, so the TV sleeps at the timeout; run debloat.sh"
@@ -195,10 +214,26 @@ fi
 if [[ $DNSFILTER == 0 ]]; then
   printf '%-10s %-38s %s\n' skip filter "not installed by choice"
 else
-  n=$(dev 'grep -c . /sdcard/Android/data/dnsfilter.android/files/PersonalDNSFilter/FILTERHOSTS.TXT 2>/dev/null' | tr -d '\r')
+  pdir=/sdcard/Android/data/dnsfilter.android/files/PersonalDNSFilter
+  n=$(dev "grep -c . $pdir/FILTERHOSTS.TXT 2>/dev/null" | tr -d '\r')
+  # Ticked download URLs other than dumbtv's list: dnsfilter.sh leaves none, and with any the
+  # app replaces the pushed list with its own ad lists, which miss Amazon's servers (#207).
+  own=$(dev "cat $pdir/dnsfilter.conf 2>/dev/null" | tr -d '\r' | awk '
+    /^filterAutoUpdateURL *=/ { v = $0; sub(/^[^=]*= */, "", v); n = split(v, url, ";") }
+    /^filterAutoUpdateURL_switchs *=/ { v = $0; sub(/^[^=]*= */, "", v); split(v, on, ";") }
+    END {
+      for (i = 1; i <= n; i++) {
+        u = url[i]; gsub(/ /, "", u); s = on[i]; gsub(/ /, "", s)
+        if (u != "" && s != "false" && u !~ /dumbtv-blocklist/) c++
+      }
+      print c + 0
+    }')
   if [[ $SDK -ge 30 ]] && ! [[ ${n:-0} -gt 0 ]] 2>/dev/null; then
     # Android 11 hides Android/data from adb; the blocked-host lookups above are the proof.
     printf '%-10s %-38s %s\n' skip filter "list not readable over adb on $(fireos_name); see the DNS checks"
+  elif [[ ${own:-0} -gt 0 ]]; then
+    printf '%-10s %-38s %s\n' FAIL filter "${n:-?} entries from $own list(s) personalDNSfilter downloads itself, not dumbtv's; run dnsfilter.sh"
+    fail=1
   elif [[ ${n:-0} -gt 0 ]] 2>/dev/null; then
     printf '%-10s %-38s %s entries\n' ok filter "$n"
   else
