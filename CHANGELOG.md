@@ -14,6 +14,10 @@ Changes in this fork relative to upstream dumbtv home. Upstream baseline:
   nothing is rewritten. 1.16 keeps `launcher-v1.16`.
 - When tagging a release, tag the commit both ways: `git tag fork-v<VERSION>` and an
   annotated `git tag launcher-v<VERSION>` on the same commit, so either name is valid.
+- Caveat for the published 1.16: `install.sh` in this commit, and so in `main`, downloads
+  from `fork-v1.16`, which does not exist. The 1.16 APK is on the TV already. If 1.16 needs
+  installing somewhere else before 1.17, run `git checkout launcher-v1.16 -- launcher` first
+  or `launcher/install.sh --build`.
 
 ## 1.16 — 2026-12-07
 
