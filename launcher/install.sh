@@ -9,7 +9,9 @@ cd "$(dirname "${BASH_SOURCE[0]}")"
 
 # shellcheck disable=SC1091
 source version.env
-APK_URL=https://github.com/Kyneton95/dumbtv/releases/download/launcher-v$VERSION/dumbtv-home.apk
+# The release asset is named after version.env, which install.sh's comments call
+# dumbtv-home-<VERSION>.apk; renaming it to dumbtv-home.apk on upload breaks the URL.
+APK_URL=https://github.com/Kyneton95/dumbtv/releases/download/launcher-v$VERSION/dumbtv-home-$VERSION.apk
 
 PKG=tv.dumbtv.home
 GUARD=$PKG/$PKG.Guard

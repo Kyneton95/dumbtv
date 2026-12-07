@@ -52,7 +52,8 @@ fi
 
 # --- remote release ---------------------------------------------------------
 if [[ $mode == both || $mode == --remote ]]; then
-  URL=$REPO/releases/download/launcher-v$VERSION/dumbtv-home.apk
+  # The asset install.sh downloads, named as version.env names it.
+  URL=$REPO/releases/download/launcher-v$VERSION/dumbtv-home-$VERSION.apk
   code=$(curl -sIL -o /dev/null -w '%{http_code}' "$URL" 2>/dev/null || echo 000)
   if [[ $code == 200 ]]; then
     tmp=$(mktemp -t dumbtv-release.XXXXXX)

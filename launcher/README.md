@@ -611,6 +611,7 @@ Delete both to stop.
 1. Bump `VERSION`, `VERSION_CODE` and `VERSION_NAME` in `version.env`.
 2. `./build.sh`, copy `build/dumbtv-home.apk` to `build/dumbtv-home-<VERSION>.apk`,
    and put its SHA-256 in `version.env`.
-3. Upload it as `dumbtv-home.apk` to a release tagged `launcher-v<VERSION>`.
+3. Upload it, still named `dumbtv-home-<VERSION>.apk`, to a release tagged
+   `launcher-v<VERSION>`; `install.sh` and `release-check.sh` download that name.
 4. `./launcher/release-check.sh` fails if the tag, the APK and the hash disagree.
    CI runs `--manifest` on every push.

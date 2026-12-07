@@ -27,6 +27,12 @@ Changes in this fork relative to upstream dumbtv home. Upstream baseline:
 
 The fork's look, scenes, scrim, grouped Options and fast HOME path are unchanged. Tests:
 the build passes, every host-side Java test (ArtTest included) and the script suite pass.
+Installed on the AFTKRT (RS8186.3977N) both from a local build and through
+`scripts/launcher.sh`, which downloaded the published release and checked its SHA-256.
+
+- **Release files.** `install.sh`, `release-check.sh` and the releasing steps now use the
+  release asset's real name, `dumbtv-home-<VERSION>.apk`. The old `dumbtv-home.apk` name
+  only worked because 1.14 happened to be uploaded under it.
 
 APK: 800,072 bytes, versionCode 17.
 
