@@ -102,6 +102,7 @@ public final class Guard extends AccessibilityService {
         @Override
         public void onReceive(Context c, Intent i) {
             wokeAt = SystemClock.elapsedRealtime();
+            log("screen on");
             if (Home.inFront) Home.woke();
             else if (!paused && onAmazonHome) launchWhenCovered(handoff);
         }
@@ -199,6 +200,7 @@ public final class Guard extends AccessibilityService {
         if (e.getEventType() != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return;
         CharSequence pkg = e.getPackageName(), cls = e.getClassName();
         if (pkg == null) return;
+        log("window " + pkg + "/" + cls);
         if (!AMAZON.contentEquals(pkg)) {
             if ("com.android.systemui".contentEquals(pkg) || "android".contentEquals(pkg)) return;
             boolean own = getPackageName().contentEquals(pkg);
@@ -328,6 +330,7 @@ public final class Guard extends AccessibilityService {
      */
     private void launchWhenCovered(final int token) {
         if (token != handoff) return;
+        log("bringing dumbtv home up");
         removePending();
         if (cover == null) {
             home(this);
@@ -408,6 +411,12 @@ public final class Guard extends AccessibilityService {
         }
         coverAdded = false;
         cover = null;
+    }
+
+    /** What Guard knew at each step, for `adb logcat -s dumbtv` when HOME lands on Amazon's home. */
+    private void log(String what) {
+        Log.i("dumbtv", "guard: " + what + " (amazonHome=" + onAmazonHome + " paused=" + paused
+                + " homeInFront=" + Home.inFront + ")");
     }
 
     @Override

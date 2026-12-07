@@ -5,6 +5,7 @@
 
     <!-- Home screen -->
     <string name="options">Options</string>
+    <string name="art">Art</string>
     <string name="settings">Paramètres</string>
     <string name="row_apps">Applications</string>
     <string name="row_inputs">Entrées TV</string>
@@ -115,6 +116,9 @@
     <string name="choice_switch_home">Accueil dumbtv</string>
     <string name="choice_wake_input">Afficher au démarrage</string>
     <string name="choice_wake_input_home">Écran d\'accueil</string>
+    <string name="choice_idle_input">Basculer vers l\'entrée de démarrage après</string>
+    <string name="choice_idle_input_off">Désactivé</string>
+    <string name="choice_idle_input_minutes">%1$s min</string>
     <string name="choice_background">Fond d\'écran</string>
     <string name="choice_background_black">Noir</string>
     <string name="choice_background_graphite">Graphite</string>
@@ -152,4 +156,7 @@
     <string name="choice_library">Bannières de bibliothèque</string>
     <string name="choice_library_on">Affichées</string>
     <string name="choice_library_off">Masquées</string>
+    <string name="choice_art">Mode Art</string>
+    <string name="choice_art_off">Désactivé</string>
+    <string name="choice_art_on">Activé</string>
 </resources>

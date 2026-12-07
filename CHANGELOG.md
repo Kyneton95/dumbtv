@@ -1,7 +1,34 @@
 # Changelog
 
 Changes in this fork relative to upstream dumbtv home. Upstream baseline:
-[dumbtv home 1.12](https://github.com/humblemuzzu/dumbtv).
+[dumbtv home 1.13](https://github.com/humblemuzzu/dumbtv).
+
+## 1.16 — 2026-12-07
+
+**Sync with upstream main (launcher 1.13, 32 commits), keeping the fork's look.**
+
+- **Art mode** (upstream 1.13, opt-in): paintings on the whole screen, an optional
+  title/artist caption, the volume keys still working, 32-bit colour on a 4K panel, and
+  the option to be the TV's screensaver. Off by default; documented under
+  [launcher/README.md](launcher/README.md#art-mode).
+- **Switch to startup input after** (upstream 1.13): the `idle_input` timeout as an
+  Options row under Show on startup, 1 to 30 minutes.
+- **HOME guard logging** (upstream 1.13): what the guard knew at each window change and
+  screen-on, `adb logcat -s dumbtv`, for a TV that still lands on Amazon's home. Kept
+  alongside the fork's handoff codes.
+- **DNS filter**: keeps a newer personalDNSfilter the owner installed, and reads
+  Android 11's view dump so Fire OS 8 reaches the config editor.
+- **Reports**: each TV's settings snapshot and package log now go in their own folder
+  under `report/`.
+- **YouTube**: SmartTube's launch is checked without `monkey`.
+- **Catalog**: five more reports (Hisense AFTCIBFBD1, TCL AFTPF650, Amazon AFTMA08C15,
+  AFTSSS on PS7718, AFTMM on NS6711), a BenQ GP520 remote map, and a second AFTSS unit.
+- `contribute.sh` names the build's own file when that build is already in the catalog.
+
+The fork's look, scenes, scrim, grouped Options and fast HOME path are unchanged. Tests:
+the build passes, every host-side Java test (ArtTest included) and the script suite pass.
+
+APK: 800,072 bytes, versionCode 17.
 
 ## 1.15 — 2026-11-27
 

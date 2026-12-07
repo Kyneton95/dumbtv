@@ -5,6 +5,7 @@
 
     <!-- Pantalla de inicio -->
     <string name="options">Opciones</string>
+    <string name="art">Arte</string>
     <string name="settings">Ajustes</string>
     <string name="row_apps">Apps</string>
     <string name="row_inputs">Entradas</string>
@@ -115,6 +116,9 @@
     <string name="choice_switch_home">dumbtv home</string>
     <string name="choice_wake_input">Mostrar al inicio</string>
     <string name="choice_wake_input_home">Pantalla de inicio</string>
+    <string name="choice_idle_input">Cambiar a entrada inicial tras</string>
+    <string name="choice_idle_input_off">Desactivado</string>
+    <string name="choice_idle_input_minutes">%1$s min</string>
     <string name="choice_background">Fondo</string>
     <string name="choice_background_black">Negro</string>
     <string name="choice_background_graphite">Grafito</string>
@@ -152,4 +156,7 @@
     <string name="choice_library">Banner de biblioteca</string>
     <string name="choice_library_on">Visible</string>
     <string name="choice_library_off">Oculto</string>
+    <string name="choice_art">Modo arte</string>
+    <string name="choice_art_off">Desactivado</string>
+    <string name="choice_art_on">Activado</string>
 </resources>

@@ -89,7 +89,11 @@ public final class Options extends Activity {
         addChoices(list, Config.ORDER, Config.ALL_APPS, Config.INPUTS, Config.SWITCH);
         TvInputManager tv = (TvInputManager) getSystemService(Context.TV_INPUT_SERVICE);
         List<Item> inputs = Catalog.inputs(this, tv);
-        if (!inputs.isEmpty()) list.addView(choice(Input.choice(cfg, inputs)));
+        // Upstream 1.12/1.13: the startup input and, since 1.13, its idle timeout (minutes).
+        if (!inputs.isEmpty()) {
+            list.addView(choice(Input.choice(cfg, inputs)));
+            list.addView(choice(Input.idleChoice(cfg)));
+        }
         list.addView(action(getString(R.string.export_settings), this::export));
 
         // Look of the apps themselves.
@@ -179,11 +183,15 @@ public final class Options extends Activity {
             String mode = cfg.get(Config.BACKGROUND);
             boolean image = "image".equals(mode) || "adaptive-tint".equals(mode);
             // Dim applies to anything drawn behind the rows: a scene, a picture, the aurora glow
-            // or the video. Rotation only to the wallpapers it cycles.
+            // or the video. Rotation only to the wallpapers it cycles, and Art mode only makes a
+            // difference with pictures in its folder.
             boolean scenic = cfg.scene() != null || image || "aurora".equals(mode) || "video".equals(mode);
             boolean off = (c == Config.DIM && !scenic)
                     || (c == Config.ROTATE && !image)
                     || (c == Config.SWITCH && "off".equals(cfg.get(Config.INPUTS)))
+                    || (c == Config.ART && "off".equals(cfg.get(Config.ART)))
+                    || Config.IDLE_INPUT.equals(c.key) && ("home".equals(cfg.get(Config.WAKE_INPUT, "home"))
+                            || "off".equals(cfg.get(Config.INPUTS)))
                     || (c == Config.ALL_APPS && "on".equals(cfg.get(Config.LOCK)));
             row.setAlpha(off ? 0.4f : 1f);
         };

@@ -15,12 +15,13 @@ Fire OS.
 
 ## What is different
 
-- **Upstream synced to 1.12.** The launcher carries the full upstream main as of
-  25 November 2026: grid layout, built-in HDMI input screen, adaptive backgrounds,
-  Afterglow, brand colors, memory meter, recent apps, All apps, the library banner,
-  icon packs, the Live TV tile, wake/idle input, Home position, Aurora glow and video
-  backgrounds, six languages, and upstream's own HOME and standby fixes
-  (1.7 retained retry, 1.10 wakeup alarm, 1.11/1.12 guard rebinding).
+- **Upstream synced to 1.13.** The launcher carries the full upstream main as of
+  30 November 2026, which adds Art mode, the "Switch to startup input after" row and the
+  HOME guard log on top of 1.12. Upstream 1.12 brought: grid layout, the built-in HDMI
+  input screen, adaptive backgrounds, Afterglow, brand colors, memory meter, recent apps,
+  All apps, the library banner, icon packs, the Live TV tile, wake/idle input, Home
+  position, Aurora glow and video backgrounds, six languages, and upstream's own HOME and
+  standby fixes (1.7 retained retry, 1.10 wakeup alarm, 1.11/1.12 guard rebinding).
 - **A new look.** Full-bleed ambient scenes, a layered scrim, a 64 sp light clock,
   larger 16:9 cards, a softer multi-cue focus state, and a redesigned Options
   screen.
@@ -69,7 +70,7 @@ as documentation photos.
 
 ## Install
 
-The 1.15 release is published from this fork, and `install.sh` downloads it from
+The 1.16 release is published from this fork, and `install.sh` downloads it from
 this repository, verifies the pinned SHA-256, installs it and takes over HOME. It is
 signed with the same key as 1.13 and 1.14, so `adb install -r` updates in place and keeps
 `home.conf`.
@@ -93,7 +94,7 @@ has six units, five of them full passes including two with dumbtv home. The orig
 `dnsfilter.sh` (DNS filtering was handled network-wide by Pi-hole); it never meant the
 launcher had failed there.
 
-The 1.15 sync brings those AFTKRT findings into the fork: the
+The upstream sync brings those AFTKRT findings into the fork: the
 [entry](catalog/devices/fireos-amazon-aftkrt.yaml) now records six units, including the
 sixth (RS8185.3898N), where the filter needed `always_on_vpn_app` removed to come up after
 a reboot. That finding belongs to a unit whose DNSFILTER setting was on; this fork's
@@ -119,9 +120,9 @@ disabled with 13 privacy settings applied.
   look, scenes, HOME takeover, rapid HOME presses, full debloat + DNS filter pass
   with `verify.sh` exiting 0.
 - The upstream project's Fire OS 6/7 paths are unchanged.
-- The 1.15 build (upstream 1.12 merged) builds cleanly and passes the host-side and
-  script test suites, but its launcher changes have **not yet been run on the TV**; see
-  [CHANGELOG.md](CHANGELOG.md#115--2026-11-27).
+- The 1.16 build (upstream 1.13 merged) builds cleanly and passes the host-side and
+  script test suites; its launcher changes have **not yet been run on the TV**; see
+  [CHANGELOG.md](CHANGELOG.md#116--2026-12-07).
 
 ## Upstream, license and versioning
 
@@ -129,5 +130,5 @@ disabled with 13 privacy settings applied.
 - Not affiliated with or endorsed by upstream.
 - License: MIT (see [LICENSE](LICENSE)); the four scenes are original artwork
   generated for this fork.
-- Version: 1.15, carrying upstream dumbtv main at launcher 1.12. See `launcher/version.env`;
+- Version: 1.16, carrying upstream dumbtv main at launcher 1.13. See `launcher/version.env`;
   changes are in [CHANGELOG.md](CHANGELOG.md).
