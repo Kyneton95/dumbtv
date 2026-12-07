@@ -36,6 +36,15 @@ echo "version $VERSION"
 [[ $APK_SHA256 =~ ^[0-9a-f]{64}$ ]] || bad "APK_SHA256 is not a 64-char lowercase hex digest"
 grep -q 'version.env' install.sh || bad "install.sh does not source version.env"
 grep -q 'version.env' build.sh   || bad "build.sh does not source version.env"
+# The fork tags its releases fork-v<VERSION>; launcher-v<number> belongs to upstream and
+# has already collided with this fork's own 1.13/1.14 feature releases. 1.16 is the last
+# release under the old form, so the check applies to 1.17 and later.
+grep -q 'releases/download/fork-v\$VERSION/' install.sh \
+  || bad "install.sh does not download from fork-v\$VERSION (upstream owns launcher-v<number>)"
+minor=${VERSION#*.}
+if bad_tag=$([[ $minor -ge 17 ]] && ! grep -q 'releases/download/fork-v\$VERSION/' install.sh); then
+  bad "VERSION $VERSION must use the fork-v tag (upstream owns launcher-v<number>)"
+fi
 
 [[ $mode == --manifest ]] && { [[ $fail == 0 ]] && echo "manifest consistent"; exit $fail; }
 
@@ -52,8 +61,8 @@ fi
 
 # --- remote release ---------------------------------------------------------
 if [[ $mode == both || $mode == --remote ]]; then
-  # The asset install.sh downloads, named as version.env names it.
-  URL=$REPO/releases/download/launcher-v$VERSION/dumbtv-home-$VERSION.apk
+  # The asset install.sh downloads, from the fork's own tag.
+  URL=$REPO/releases/download/fork-v$VERSION/dumbtv-home-$VERSION.apk
   code=$(curl -sIL -o /dev/null -w '%{http_code}' "$URL" 2>/dev/null || echo 000)
   if [[ $code == 200 ]]; then
     tmp=$(mktemp -t dumbtv-release.XXXXXX)

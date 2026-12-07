@@ -3,6 +3,18 @@
 Changes in this fork relative to upstream dumbtv home. Upstream baseline:
 [dumbtv home 1.13](https://github.com/humblemuzzu/dumbtv).
 
+## Unreleased
+
+- **Fork releases are tagged `fork-v<VERSION>`** from 1.17 on, so a fork tag can never be
+  mistaken for an upstream `launcher-v<number>`. The names have already collided: this
+  fork's 1.13 (a feature release, 23 Oct) and 1.14 are different from upstream's 1.13
+  (30 Nov) and 1.14, and fetching upstream's tags fails with `would clobber existing tag`.
+  `install.sh` and `release-check.sh` download from `fork-v<VERSION>`, and the manifest
+  check fails if a version of 1.17 or later does not. Existing releases stay as published;
+  nothing is rewritten. 1.16 keeps `launcher-v1.16`.
+- When tagging a release, tag the commit both ways: `git tag fork-v<VERSION>` and an
+  annotated `git tag launcher-v<VERSION>` on the same commit, so either name is valid.
+
 ## 1.16 — 2026-12-07
 
 **Sync with upstream main (launcher 1.13, 32 commits), keeping the fork's look.**

@@ -9,9 +9,10 @@ cd "$(dirname "${BASH_SOURCE[0]}")"
 
 # shellcheck disable=SC1091
 source version.env
-# The release asset is named after version.env, which install.sh's comments call
-# dumbtv-home-<VERSION>.apk; renaming it to dumbtv-home.apk on upload breaks the URL.
-APK_URL=https://github.com/Kyneton95/dumbtv/releases/download/launcher-v$VERSION/dumbtv-home-$VERSION.apk
+# Releases from 1.17 on are tagged fork-v<VERSION>, which cannot collide with upstream's
+# launcher-v<number>. The asset is named after version.env, dumbtv-home-<VERSION>.apk;
+# renaming it to dumbtv-home.apk on upload breaks the URL.
+APK_URL=https://github.com/Kyneton95/dumbtv/releases/download/fork-v$VERSION/dumbtv-home-$VERSION.apk
 
 PKG=tv.dumbtv.home
 GUARD=$PKG/$PKG.Guard

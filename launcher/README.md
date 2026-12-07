@@ -612,6 +612,11 @@ Delete both to stop.
 2. `./build.sh`, copy `build/dumbtv-home.apk` to `build/dumbtv-home-<VERSION>.apk`,
    and put its SHA-256 in `version.env`.
 3. Upload it, still named `dumbtv-home-<VERSION>.apk`, to a release tagged
-   `launcher-v<VERSION>`; `install.sh` and `release-check.sh` download that name.
-4. `./launcher/release-check.sh` fails if the tag, the APK and the hash disagree.
-   CI runs `--manifest` on every push.
+   **`fork-v<VERSION>`**; `install.sh` and `release-check.sh` download that name. The fork
+   does not use `launcher-v<number>`, which belongs to upstream and has collided with this
+   fork's own 1.13 and 1.14: releases from 1.17 on are `fork-v1.17`, `fork-v1.18`, and so
+   on, and 1.16 stays `launcher-v1.16` as published.
+4. `./launcher/release-check.sh` fails if the tag, the APK and the hash disagree, if
+   `install.sh` downloads from anything but `fork-v<VERSION>` at 1.17 and later, and if
+   `git merge-base --is-ancestor launcher-v<VERSION> fork-v<VERSION>` has no answer (the
+   release commit must carry both names). CI runs `--manifest` on every push.
