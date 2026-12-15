@@ -30,8 +30,9 @@ for compatibility); it no longer uses the upstream `launcher-v<number>` name.
 
 The fork's look, scenes, scrim, grouped Options and fast HOME path are unchanged. Build and
 all host-side Java tests pass; `python3 tests/run.py` runs 208 tests OK in 6.6 s. Published
-as `fork-v1.17`; the TV install was waiting on the USB-debugging authorization dialog when
-this entry was written.
+as `fork-v1.17` and installed on the AFTKRT (RS8186.3977N) from that release via
+`scripts/launcher.sh`: versionCode 18, HOME returns to dumbtv home, the Guard is bound, and
+the Guard ring log (`dumpsys activity service tv.dumbtv.home/.Guard`) answers.
 
 APK: 804,167 bytes, versionCode 18.
 
