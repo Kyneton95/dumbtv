@@ -15,9 +15,10 @@ Fire OS.
 
 ## What is different
 
-- **Upstream synced to 1.13.** The launcher carries the full upstream main as of
-  30 November 2026, which adds Art mode, the "Switch to startup input after" row and the
-  HOME guard log on top of 1.12. Upstream 1.12 brought: grid layout, the built-in HDMI
+- **Upstream synced to 1.14.** The launcher carries the full upstream main as of
+  13 December 2026, which adds the long-idle standby wake fix, bounded tile art, Fire OS 6
+  cold boot and the Guard ring log on top of 1.13. Upstream 1.13 brought Art mode, the
+  "Switch to startup input after" row and the HOME guard log; 1.12 brought: grid layout, the built-in HDMI
   input screen, adaptive backgrounds, Afterglow, brand colors, memory meter, recent apps,
   All apps, the library banner, icon packs, the Live TV tile, wake/idle input, Home
   position, Aurora glow and video backgrounds, six languages, and upstream's own HOME and
@@ -70,9 +71,9 @@ as documentation photos.
 
 ## Install
 
-The 1.16 release is published from this fork, and `install.sh` downloads it from
+The 1.17 release is published from this fork, and `install.sh` downloads it from
 this repository, verifies the pinned SHA-256, installs it and takes over HOME. It is
-signed with the same key as 1.13 and 1.14, so `adb install -r` updates in place and keeps
+signed with the same key as 1.13, 1.14 and 1.16, so `adb install -r` updates in place and keeps
 `home.conf`.
 
 ```sh
@@ -120,9 +121,9 @@ disabled with 13 privacy settings applied.
   look, scenes, HOME takeover, rapid HOME presses, full debloat + DNS filter pass
   with `verify.sh` exiting 0.
 - The upstream project's Fire OS 6/7 paths are unchanged.
-- The 1.16 build (upstream 1.13 merged) builds cleanly and passes the host-side and
-  script test suites; its launcher changes have **not yet been run on the TV**; see
-  [CHANGELOG.md](CHANGELOG.md#116--2026-12-07).
+- The 1.17 build (upstream 1.14 merged) builds cleanly, passes the host-side Java tests and
+  the 208 script tests, and was installed on the AFTKRT (RS8186.3977N) from the published
+  `fork-v1.17` release; see [CHANGELOG.md](CHANGELOG.md#117--2026-12-15).
 
 ## Upstream, license and versioning
 
@@ -130,5 +131,5 @@ disabled with 13 privacy settings applied.
 - Not affiliated with or endorsed by upstream.
 - License: MIT (see [LICENSE](LICENSE)); the four scenes are original artwork
   generated for this fork.
-- Version: 1.16, carrying upstream dumbtv main at launcher 1.13. See `launcher/version.env`;
+- Version: 1.17, carrying upstream dumbtv main at launcher 1.14. See `launcher/version.env`;
   changes are in [CHANGELOG.md](CHANGELOG.md).

@@ -15,12 +15,19 @@ import android.graphics.PixelFormat;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.PowerManager;
 import android.os.SystemClock;
 import android.util.Log;
 import android.view.View;
 import android.view.ViewTreeObserver;
 import android.view.WindowManager;
 import android.view.accessibility.AccessibilityEvent;
+
+import java.io.FileDescriptor;
+import java.io.PrintWriter;
+import java.text.SimpleDateFormat;
+import java.util.Date;
+import java.util.Locale;
 
 /**
  * Fire OS keeps HOME bound to Amazon's protected launcher and handles the HOME key before any
@@ -55,6 +62,11 @@ import android.view.accessibility.AccessibilityEvent;
  * Amazon's home screen, ours is brought up at once. Amazon's other launcher screens, such as
  * its settings grid, are left alone, as is a wake before any window was seen. The screen-on is
  * also given to Home, which opens {@code wake_input} if home.conf asks for one (upstream 1.12).
+ *
+ * After a long idle standby Fire OS 7 can raise its home behind the dark panel with no window
+ * event at all (#251): the last window Guard saw is then ours, yet ours is not in front at the
+ * wake. Ours is brought up if it has still not resumed {@link #UNSEEN_WAKE_MS} later. A wake into
+ * an app is left alone: its window was the last one seen.
  */
 public final class Guard extends AccessibilityService {
     private static final String TAG = "dumbtv";
@@ -71,6 +83,9 @@ public final class Guard extends AccessibilityService {
     private static final int TASK_NONE = 0;
     private static final int TASK_HOME = 1;
     private static final int TASK_OTHER = 2;
+    /** Ours normally resumes before the screen-on broadcast; this only waits for a late resume. */
+    private static final long UNSEEN_WAKE_MS = 1000;
+    private static final int TRACE_SIZE = 40;
 
     private static volatile boolean paused;
     private static Guard running;
@@ -87,24 +102,32 @@ public final class Guard extends AccessibilityService {
     private final HomeRetry homeRetry = new HomeRetry();
     /** The queued fast-path retry; cleared whenever the handoff is reset. */
     private Runnable retry;
+    private final Runnable unseenWake = this::unseenWake;
+    private final String[] trace = new String[TRACE_SIZE];
+    private int traceNext;
     private WindowManager windowManager;
     private WindowManager.LayoutParams coverParams;
     private View cover;
     private boolean coverAdded;
     private Runnable pendingLaunch;
     private Runnable arrivalCheck;
+    private ViewTreeObserver.OnPreDrawListener pendingDraw;
     private int handoff;
     private boolean acknowledged;
     private long lastMove;
     private long retryUntil;
     private boolean onAmazonHome;
+    /** The last window seen was our home screen; false until one is seen. */
+    private boolean lastSawHome;
     private final BroadcastReceiver screenOn = new BroadcastReceiver() {
         @Override
         public void onReceive(Context c, Intent i) {
             wokeAt = SystemClock.elapsedRealtime();
+            handler.removeCallbacks(unseenWake);
             log("screen on");
             if (Home.inFront) Home.woke();
             else if (!paused && onAmazonHome) launchWhenCovered(handoff);
+            else if (!paused && lastSawHome) handler.postDelayed(unseenWake, UNSEEN_WAKE_MS);
         }
     };
 
@@ -129,6 +152,7 @@ public final class Guard extends AccessibilityService {
     static void arrived(Context c) {
         AlarmManager alarms = (AlarmManager) c.getSystemService(Context.ALARM_SERVICE);
         alarms.cancel(launch(c));
+        if (running != null) running.handler.removeCallbacks(running.unseenWake);
     }
 
     /** Called when our Home activity has resumed; this is the handoff acknowledgement. */
@@ -175,6 +199,7 @@ public final class Guard extends AccessibilityService {
     @Override
     public void onDestroy() {
         cancelRetry();
+        clearPreDraw();
         handler.removeCallbacks(uncover);
         removePending();
         removeCover();
@@ -210,6 +235,7 @@ public final class Guard extends AccessibilityService {
             cancelRetry();
             onAmazonHome = false;
             paused = false;
+            lastSawHome = own && Home.class.getName().contentEquals(cls);
             // A genuine app event resets the handoff, so a quick app -> HOME press is not
             // swallowed as a duplicate Amazon event.
             acknowledged = false;
@@ -222,6 +248,7 @@ public final class Guard extends AccessibilityService {
             }
             return;
         }
+        lastSawHome = false;
         onAmazonHome = cls != null && AMAZON_HOME.contentEquals(cls);
         if (paused || !onAmazonHome) {
             cancelRetry();
@@ -240,21 +267,34 @@ public final class Guard extends AccessibilityService {
         }
         long now = SystemClock.uptimeMillis();
         if (acknowledged && now - lastMove < ACKNOWLEDGED_MS) return;
-        if (homeRetry.take(now)) {
-            Options.dismissForHome();
-            handoff++;
-            acknowledged = false;
-            removePending();
-            cover();
-            retryUntil = now + RETRY_MAX_MS;
-            bringHome(handoff);
-        }
+        if (homeRetry.take(now)) beginHandoff(now);
         long delay = homeRetry.delay(now);
         if (delay >= 0) handler.postAtTime(retry, now + delay);
     }
 
+    /** One HOME handoff: fast path first, brief retry, then the cover/alarm fallback. */
+    private void beginHandoff(long now) {
+        Options.dismissForHome();
+        handoff++;
+        acknowledged = false;
+        removePending();
+        cover();
+        retryUntil = now + RETRY_MAX_MS;
+        bringHome(handoff);
+    }
+
+    /** Ours lost the front to a window Guard never saw (#251); bring it back if still not up. */
+    private void unseenWake() {
+        if (running != this || paused || !lastSawHome || onAmazonHome || Home.inFront) return;
+        PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+        if (pm != null && !pm.isInteractive()) return;
+        log("woke behind a window never seen");
+        beginHandoff(SystemClock.uptimeMillis());
+    }
+
     private void cancelRetry() {
         handler.removeCallbacks(retry);
+        handler.removeCallbacks(unseenWake);
         homeRetry.cancel();
     }
 
@@ -322,6 +362,13 @@ public final class Guard extends AccessibilityService {
         }
     }
 
+    private void clearPreDraw() {
+        if (pendingDraw != null && cover != null) {
+            cover.getViewTreeObserver().removeOnPreDrawListener(pendingDraw);
+        }
+        pendingDraw = null;
+    }
+
     /**
      * Shows the cover, then starts the launch once that window is visible to the window manager.
      * A cover that is already on screen gets no new draw pass, so the launch goes out at once;
@@ -332,6 +379,7 @@ public final class Guard extends AccessibilityService {
         if (token != handoff) return;
         log("bringing dumbtv home up");
         removePending();
+        clearPreDraw();
         if (cover == null) {
             home(this);
             return;
@@ -343,16 +391,17 @@ public final class Guard extends AccessibilityService {
             return;
         }
         final ViewTreeObserver observer = cover.getViewTreeObserver();
-        observer.addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener() {
+        pendingDraw = new ViewTreeObserver.OnPreDrawListener() {
             @Override
             public boolean onPreDraw() {
-                observer.removeOnPreDrawListener(this);
+                clearPreDraw();
                 if (token != handoff) return true;
                 if (pendingLaunch != null) handler.removeCallbacks(pendingLaunch);
                 home(Guard.this, SHOWN_DELAY_MS);
                 return true;
             }
-        });
+        };
+        observer.addOnPreDrawListener(pendingDraw);
         pendingLaunch = () -> {
             if (token == handoff) home(Guard.this);
         };
@@ -371,6 +420,7 @@ public final class Guard extends AccessibilityService {
 
     private void acknowledge() {
         acknowledged = true;
+        handler.removeCallbacks(unseenWake);
         if (arrivalCheck != null) handler.removeCallbacks(arrivalCheck);
         uncover();
     }
@@ -397,6 +447,7 @@ public final class Guard extends AccessibilityService {
     }
 
     private void uncover() {
+        clearPreDraw();
         handler.removeCallbacks(uncover);
         removeCover();
     }
@@ -413,10 +464,29 @@ public final class Guard extends AccessibilityService {
         cover = null;
     }
 
-    /** What Guard knew at each step, for `adb logcat -s dumbtv` when HOME lands on Amazon's home. */
+    /**
+     * What Guard knew at each step, for `adb logcat -s dumbtv` and `dumpsys activity service
+     * tv.dumbtv.home/.Guard` (which keeps the last {@link #TRACE_SIZE} lines after logcat wraps).
+     */
     private void log(String what) {
-        Log.i("dumbtv", "guard: " + what + " (amazonHome=" + onAmazonHome + " paused=" + paused
-                + " homeInFront=" + Home.inFront + ")");
+        String msg = "guard: " + what + " (amazonHome=" + onAmazonHome + " paused=" + paused
+                + " homeInFront=" + Home.inFront + " lastSawHome=" + lastSawHome + ")";
+        Log.i("dumbtv", msg);
+        String stamp = new SimpleDateFormat("MM-dd HH:mm:ss.SSS", Locale.US).format(new Date());
+        synchronized (trace) {
+            trace[traceNext++ % TRACE_SIZE] = stamp + " " + msg;
+        }
+    }
+
+    @Override
+    protected void dump(FileDescriptor fd, PrintWriter writer, String[] args) {
+        synchronized (trace) {
+            int count = Math.min(traceNext, TRACE_SIZE);
+            int start = traceNext - count;
+            for (int i = 0; i < count; i++) {
+                writer.println(trace[(start + i) % TRACE_SIZE]);
+            }
+        }
     }
 
     @Override

@@ -1,23 +1,39 @@
 # Changelog
 
 Changes in this fork relative to upstream dumbtv home. Upstream baseline:
-[dumbtv home 1.13](https://github.com/humblemuzzu/dumbtv).
+[dumbtv home 1.14](https://github.com/humblemuzzu/dumbtv).
 
-## Unreleased
+## 1.17 — 2026-12-15
 
-- **Fork releases are tagged `fork-v<VERSION>`** from 1.17 on, so a fork tag can never be
-  mistaken for an upstream `launcher-v<number>`. The names have already collided: this
-  fork's 1.13 (a feature release, 23 Oct) and 1.14 are different from upstream's 1.13
-  (30 Nov) and 1.14, and fetching upstream's tags fails with `would clobber existing tag`.
-  `install.sh` and `release-check.sh` download from `fork-v<VERSION>`, and the manifest
-  check fails if a version of 1.17 or later does not. Existing releases stay as published;
-  nothing is rewritten. 1.16 keeps `launcher-v1.16`.
-- When tagging a release, tag the commit both ways: `git tag fork-v<VERSION>` and an
-  annotated `git tag launcher-v<VERSION>` on the same commit, so either name is valid.
-- Caveat for the published 1.16: `install.sh` in this commit, and so in `main`, downloads
-  from `fork-v1.16`, which does not exist. The 1.16 APK is on the TV already. If 1.16 needs
-  installing somewhere else before 1.17, run `git checkout launcher-v1.16 -- launcher` first
-  or `launcher/install.sh --build`.
+**Sync with upstream main (launcher 1.14, 10 commits), keeping the fork's look.**
+This is the first release tagged **`fork-v1.17`** (with `launcher-v1.17` on the same commit
+for compatibility); it no longer uses the upstream `launcher-v<number>` name.
+
+- **Wake after long idle standby** (upstream 1.14, #251/#255): Guard remembers whether the
+  last window it saw was dumbtv home and, if ours is not in front 1 s after screen-on,
+  brings it back. Two wake paths that were found to leave Amazon's home showing are covered;
+  the fork's fast `moveToFront` path is used first, the cover/alarm as the fallback.
+- **Less memory on Fire OS 6 and large app lists** (upstream 1.14, #246): app banners and
+  icon-pack art decode at tile size, oversized icons are capped at 256 px, and hidden apps'
+  drawables are released.
+- **Fire OS 6 cold boot** (#256): `min_futurity=0` is set on Fire OS 6 too, so the Keeper's
+  first launch at boot is not held back 5 s.
+- **Guard ring log** (#153): the last 40 timestamped lines are available with
+  `adb shell dumpsys activity service tv.dumbtv.home/.Guard` after logcat wraps.
+- **DNS filter** (#249/#253): falls back when Android 11+ hides or makes Android/data
+  unwritable; `dcape-na.amazon.com` is no longer blocked (the Appstore reads the account's
+  marketplace from it).
+- **Catalog** (#244/#245/#247/#250/#253): AFTMD002, AFTKRT RS8160, and updates to AFTMM,
+  AFTHY7ABBA, AFTCIBFBD1.
+- **Tests/CI** (out of the APK): script tests run in parallel with fake sleeps skipped,
+  `tests/run.py` replaces `unittest discover` in CI, and `test_hygiene.py` enforces it.
+
+The fork's look, scenes, scrim, grouped Options and fast HOME path are unchanged. Build and
+all host-side Java tests pass; `python3 tests/run.py` runs 208 tests OK in 6.6 s. Installed
+on the AFTKRT (RS8186.3977N) from the published `fork-v1.17` release via
+`scripts/launcher.sh`.
+
+APK: 804,167 bytes, versionCode 18.
 
 ## 1.16 — 2026-12-07
 
