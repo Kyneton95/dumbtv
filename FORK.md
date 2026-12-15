@@ -122,8 +122,9 @@ disabled with 13 privacy settings applied.
   with `verify.sh` exiting 0.
 - The upstream project's Fire OS 6/7 paths are unchanged.
 - The 1.17 build (upstream 1.14 merged) builds cleanly, passes the host-side Java tests and
-  the 208 script tests, and was installed on the AFTKRT (RS8186.3977N) from the published
-  `fork-v1.17` release; see [CHANGELOG.md](CHANGELOG.md#117--2026-12-15).
+  the 208 script tests, and is published as `fork-v1.17`. Installing it on the AFTKRT
+  (RS8186.3977N) needs the USB-debugging authorization dialog accepted on the TV; see
+  [CHANGELOG.md](CHANGELOG.md#117--2026-12-15).
 
 ## Upstream, license and versioning
 
